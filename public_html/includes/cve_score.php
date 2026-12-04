@@ -12,9 +12,6 @@
  *
  * Devuelve el desglose completo ("waterfall") para auditar la cifra. Los pesos
  * se pueden sobreescribir por opciones (settings) y se guardan en snapshot.
- *
- * Fuentes inspiradoras: Dawnsentry (guía de scoring) adaptado a nuestro modelo
- * (tenant-first, cierre verificado humano, sin auto-cierre silencioso).
  */
 
 declare(strict_types=1);
