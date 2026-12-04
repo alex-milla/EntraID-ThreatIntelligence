@@ -5605,6 +5605,7 @@ syncCveReportPeriod();
                                         </td>
                                         <td class="px-4 py-3 text-right whitespace-nowrap">
                                             <?php if ($isAdmin): ?>
+                                                <a href="<?= base_url('modules/cve/software/' . (int)$s['id'] . '/diagnostic') ?>" class="text-xs text-ink-soft hover:text-brand-500 mr-2" title="EOL y diagnóstico de matching">Diagnóstico</a>
                                                 <a href="<?= base_url('modules/cve?tab=software&edit_software=' . (int)$s['id']) ?>" class="text-xs text-ink-soft hover:text-brand-500 mr-2">Editar</a>
                                                 <?php if ((int)($s['cpe_count'] ?? 0) > 0): ?>
                                                     <form method="POST" action="<?= base_url('modules/cve/software/backfill') ?>" class="inline mr-2">

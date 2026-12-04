@@ -82,6 +82,7 @@ class Module_Cve extends BaseModule
             ['method' => 'POST', 'pattern' => 'software/import', 'handler' => [$this, 'importSoftwareList']],
             ['method' => 'POST', 'pattern' => 'software/backfill','handler' => [$this, 'backfillSoftware']],
             ['method' => 'POST', 'pattern' => 'software/delete', 'handler' => [$this, 'deleteSoftware']],
+            ['method' => 'GET',  'pattern' => 'software/{id}/diagnostic', 'handler' => [$this, 'softwareDiagnostic']],
             ['method' => 'POST', 'pattern' => 'import/tvm',     'handler' => [$this, 'importTvmCsv']],
             ['method' => 'POST', 'pattern' => 'import/report',  'handler' => [$this, 'importGenerateReports']],
             ['method' => 'POST', 'pattern' => 'import/nvd',     'handler' => [$this, 'importFetchNvd']],
@@ -780,6 +781,110 @@ class Module_Cve extends BaseModule
         }
 
         redirect(base_url('modules/cve?tab=software'));
+    }
+
+    public function softwareDiagnostic(array $params = []): void
+    {
+        Auth::require();
+        $id = (int)($params['id'] ?? 0);
+        $row = CveDatabase::fetchOne(
+            "SELECT sw.*, g.name AS group_name
+             FROM software_watchlist sw
+             LEFT JOIN software_groups g ON g.id = sw.group_id
+             WHERE sw.id = ?",
+            [$id]
+        );
+        if (!is_array($row)) {
+            flash('error', 'Elemento de inventario no encontrado.');
+            redirect(base_url('modules/cve?tab=software'));
+        }
+
+        $vendor = trim((string)($row['vendor'] ?? ''));
+        $product = trim((string)($row['product'] ?? ''));
+        $name = trim((string)($row['name'] ?? ''));
+        $version = trim((string)($row['version'] ?? ''));
+
+        // EOL (endoflife.date) — cacheado en fichero; red solo si no hay caché.
+        $eol = ['ok' => false, 'slug' => '', 'cycles' => [], 'error' => 'no consultado'];
+        $eolAssess = ['status' => 'unknown', 'label' => 'EOL sin datos', 'class' => 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300', 'detail' => ''];
+        if (!class_exists('EolService')) {
+            $eolSvc = __DIR__ . '/../../includes/eol_service.php';
+            if (is_file($eolSvc)) require_once $eolSvc;
+        }
+        if (class_exists('EolService')) {
+            $slug = EolService::slugFor($vendor, $product, $name);
+            $eol = EolService::lookup($slug, true);
+            $eolAssess = EolService::assess($eol, $version);
+            $eol['slug_resolved'] = $slug;
+        }
+
+        // "Why not": CVEs del mismo vendor/producto no cruzados con este watchlist.
+        $whyNot = [];
+        $matchedCount = 0;
+        $candidatesCount = 0;
+        if ($vendor !== '' && $product !== '') {
+            $matchedCount = (int)(CveDatabase::fetchOne(
+                "SELECT COUNT(*) AS c FROM cve_watchlist_match WHERE watchlist_id = ?",
+                [$id]
+            )['c'] ?? 0);
+
+            $candidates = CveDatabase::fetchAll(
+                "SELECT c.cve_id, c.severity, c.cvss_v3_score, c.published_at, c.description, c.vuln_status
+                 FROM cve_product p
+                 JOIN cve_catalog c ON c.cve_id = p.cve_id
+                 WHERE p.vendor = ? AND p.product = ?
+                 ORDER BY c.published_at DESC
+                 LIMIT 120",
+                [$vendor, $product]
+            );
+            $candidates = is_array($candidates) ? $candidates : [];
+            $candidatesCount = count($candidates);
+
+            $matchedIds = [];
+            $mrows = CveDatabase::fetchAll("SELECT cve_id, matched_by, version_match, affected_versions FROM cve_watchlist_match WHERE watchlist_id = ?", [$id]);
+            foreach (is_array($mrows) ? $mrows : [] as $mr) {
+                $matchedIds[strtoupper((string)$mr['cve_id'])] = $mr;
+            }
+
+            foreach ($candidates as $cand) {
+                $cid = strtoupper((string)($cand['cve_id'] ?? ''));
+                if ($cid === '' || isset($matchedIds[$cid])) continue;
+                $reason = 'Sin coincidencia de versión/CPE en el matching actual (NVD CPE).';
+                $detail = '';
+                if ($version === '') {
+                    $reason = 'Versión no declarada en el inventario; el matching por versión no puede confirmar afectación.';
+                } else {
+                    // Heurística local: si la descripción menciona "before <ver>" podemos orientar.
+                    $desc = (string)($cand['description'] ?? '');
+                    $fixed = class_exists('CveScore') ? CveScore::extractFixedFromText($desc) : '';
+                    if ($fixed !== '') {
+                        $detail = 'La descripción menciona corrección en ' . $fixed . '.';
+                        $reason = 'Fuera de rango según descripción/NVD (heurística) o sin CPE versionado que coincida.';
+                    }
+                }
+                $whyNot[] = [
+                    'cve_id' => $cid,
+                    'severity' => (string)($cand['severity'] ?? ''),
+                    'cvss' => $cand['cvss_v3_score'] ?? null,
+                    'published_at' => (string)($cand['published_at'] ?? ''),
+                    'reason' => $reason,
+                    'detail' => $detail,
+                ];
+                if (count($whyNot) >= 40) break;
+            }
+        }
+
+        echo $this->page('software_diagnostic', [
+            'sw' => $row,
+            'eol' => $eol,
+            'eolAssess' => $eolAssess,
+            'whyNot' => $whyNot,
+            'matchedCount' => $matchedCount,
+            'candidatesCount' => $candidatesCount,
+            'vendor' => $vendor,
+            'product' => $product,
+            'version' => $version,
+        ]);
     }
 
     public function deleteSoftware(array $params = []): void
