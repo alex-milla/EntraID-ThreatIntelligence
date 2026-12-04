@@ -232,6 +232,15 @@ class Module_Cve extends BaseModule
                         $tvmRows = $this->listTvmImportRows((int)$tvmImport['id']);
                     }
                 }
+            } elseif ($tab === 'feed') {
+                $feedFilters = [
+                    'kind'  => trim((string)($_GET['feed_kind'] ?? '')),
+                    'scope' => trim((string)($_GET['feed_scope'] ?? 'all')),
+                    'q'     => trim((string)($_GET['feed_q'] ?? '')),
+                    'days'  => max(1, min(90, (int)($_GET['feed_days'] ?? 14))),
+                ];
+                $feedRows = $this->listCveEvents($feedFilters);
+                $feedStats = $this->cveEventsStats((int)$feedFilters['days']);
             } elseif ($tab === 'vm') {
                 // Seguimiento de vulnerabilidades: los casos se crean a mano
                 // desde una importación concreta; aquí solo se consultan.
@@ -388,7 +397,100 @@ class Module_Cve extends BaseModule
             'vmLatestImportCves' => $vmLatestImportCves,
             'vmAbsentInImport'   => $vmAbsentInImport,
             'vmAbsentImportAt'   => $vmAbsentImportAt,
+            'feedRows'      => $feedRows ?? [],
+            'feedFilters'   => $feedFilters ?? ['kind'=>'','scope'=>'all','q'=>'','days'=>14],
+            'feedStats'     => $feedStats ?? ['total'=>0,'kev'=>0,'exploit'=>0,'critical'=>0],
         ]);
+    }
+
+    // ============================================================
+    // Novedades / Breaking Feed (v0.4.29.8)
+    // ============================================================
+
+    /**
+     * @param array<string,mixed> $filters
+     * @return array<int,array<string,mixed>>
+     */
+    private function listCveEvents(array $filters = []): array
+    {
+        $days = max(1, min(90, (int)($filters['days'] ?? 14)));
+        $kind = trim((string)($filters['kind'] ?? ''));
+        $scope = trim((string)($filters['scope'] ?? 'all'));
+        $q = trim((string)($filters['q'] ?? ''));
+
+        $where = ["e.seen_at >= datetime('now', ?)"];
+        $params = ['-' . $days . ' days'];
+
+        $allowedKinds = ['kev_added', 'exploit_metasploit', 'exploit_public', 'new_critical', 'epss_spike', 'score_band_up'];
+        if ($kind !== '' && in_array($kind, $allowedKinds, true)) {
+            $where[] = 'e.kind = ?';
+            $params[] = $kind;
+        }
+
+        if ($scope === 'mine') {
+            $where[] = "(EXISTS (SELECT 1 FROM vm_cases vc WHERE vc.cve_id = e.cve_id)
+                         OR EXISTS (SELECT 1 FROM exposed_cves ec WHERE ec.cve_id = e.cve_id)
+                         OR EXISTS (SELECT 1 FROM cve_watchlist_match wm WHERE wm.cve_id = e.cve_id))";
+        } elseif ($scope === 'kev') {
+            $where[] = "e.kind = 'kev_added'";
+        }
+
+        if ($q !== '') {
+            $where[] = '(e.cve_id LIKE ? OR e.title LIKE ? OR e.detail LIKE ?)';
+            $like = '%' . strtoupper($q) . '%';
+            $params[] = $like;
+            $params[] = '%' . $q . '%';
+            $params[] = '%' . $q . '%';
+        }
+
+        $sql = "SELECT e.*, c.severity AS catalog_severity, c.cvss_v3_score AS catalog_cvss,
+                       k.cve_id AS in_kev,
+                       (SELECT 1 FROM vm_cases vc WHERE vc.cve_id = e.cve_id LIMIT 1) AS in_cases,
+                       (SELECT 1 FROM exposed_cves ec WHERE ec.cve_id = e.cve_id LIMIT 1) AS in_exposed
+                FROM cve_events e
+                LEFT JOIN cve_catalog c ON c.cve_id = e.cve_id
+                LEFT JOIN cve_kev k ON k.cve_id = e.cve_id
+                WHERE " . implode(' AND ', $where) . "
+                ORDER BY e.seen_at DESC, e.id DESC
+                LIMIT 200";
+        try {
+            $rows = CveDatabase::fetchAll($sql, $params);
+            return is_array($rows) ? $rows : [];
+        } catch (Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * @return array<string,int>
+     */
+    private function cveEventsStats(int $days = 14): array
+    {
+        $days = max(1, min(90, $days));
+        $stats = ['total' => 0, 'kev' => 0, 'exploit' => 0, 'critical' => 0, 'mine' => 0];
+        try {
+            $row = CveDatabase::fetchOne(
+                "SELECT COUNT(*) AS total,
+                        SUM(CASE WHEN kind = 'kev_added' THEN 1 ELSE 0 END) AS kev,
+                        SUM(CASE WHEN kind IN ('exploit_metasploit','exploit_public') THEN 1 ELSE 0 END) AS exploit,
+                        SUM(CASE WHEN kind IN ('new_critical','score_band_up') THEN 1 ELSE 0 END) AS critical,
+                        SUM(CASE WHEN (EXISTS (SELECT 1 FROM vm_cases vc WHERE vc.cve_id = cve_events.cve_id)
+                                     OR EXISTS (SELECT 1 FROM exposed_cves ec WHERE ec.cve_id = cve_events.cve_id)
+                                     OR EXISTS (SELECT 1 FROM cve_watchlist_match wm WHERE wm.cve_id = cve_events.cve_id))
+                                 THEN 1 ELSE 0 END) AS mine
+                 FROM cve_events
+                 WHERE seen_at >= datetime('now', ?)",
+                ['-' . $days . ' days']
+            );
+            if (is_array($row)) {
+                foreach ($stats as $k => $_) {
+                    $stats[$k] = (int)($row[$k] ?? 0);
+                }
+            }
+        } catch (Throwable $e) {
+            // tabla puede no existir en instalaciones viejas antes de migrar
+        }
+        return $stats;
     }
 
     // ============================================================

@@ -15,6 +15,7 @@ $cveTabs = [
     'vm'       => 'Mesa de trabajo',
     'software' => 'Mis CVE',
     'catalog'  => 'Catálogo',
+    'feed'     => 'Novedades',
     'reports'  => 'Informes',
 ];
 $cveMoreTabs = [

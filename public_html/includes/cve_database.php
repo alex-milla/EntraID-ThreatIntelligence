@@ -566,6 +566,23 @@ class CveDatabase
         ) WITHOUT ROWID");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_vulnrichment_fetch ON cve_vulnrichment(source, fetched_at)");
 
+        // v0.4.29.8: feed de novedades/breaking (diferencial de KEV, exploits, EPSS, etc.).
+        $db->exec("CREATE TABLE IF NOT EXISTS cve_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cve_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT,
+            detail TEXT,
+            severity TEXT,
+            score REAL,
+            payload_json TEXT,
+            source TEXT,
+            seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_events_seen ON cve_events(seen_at DESC, id DESC)");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_events_kind ON cve_events(kind, seen_at DESC)");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_events_cve ON cve_events(cve_id, seen_at DESC)");
+
         $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_catalog_severity ON cve_catalog(severity)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_ai_items_report ON cve_ai_report_items(report_id, position)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_cve_reports_generated ON cve_reports(generated_at DESC)");

@@ -85,7 +85,7 @@ $vmRowEpss = $caseRow['catalog_epss'] ?? null;
         <?php endif; ?>
         <?php if ($isAbsent): ?>
             <span class="ml-1 inline-flex px-1 py-0.5 rounded text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
-                  title="No aparece en la última importación de Defender; no se cierra automáticamente">Ausente</span>
+                  title="No aparece en la última importación de Defender; no se cierra automáticamente. Revisar y cerrar manualmente con evidencia si procede.">Candidato a verificar</span>
         <?php endif; ?>
         </div>
         <div class="mt-1 text-[10px] text-ink-soft flex flex-wrap gap-x-2 gap-y-0.5">

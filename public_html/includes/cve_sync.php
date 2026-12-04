@@ -624,6 +624,15 @@ class CveSync
         $db = CveDatabase::getInstance();
         $db->beginTransaction();
         try {
+            $existingKev = [];
+            try {
+                foreach ($db->query("SELECT cve_id FROM cve_kev") as $r) {
+                    $existingKev[(string)$r['cve_id']] = true;
+                }
+            } catch (Throwable $e) {
+                $existingKev = [];
+            }
+
             $upsert = $db->prepare(
                 "INSERT INTO cve_kev
                  (cve_id, vendor_project, product, vulnerability_name, date_added,
@@ -654,8 +663,16 @@ class CveSync
             $product = $db->prepare(
                 "INSERT OR IGNORE INTO cve_product (cve_id, vendor, product) VALUES (?, ?, ?)"
             );
+            $evt = $db->prepare(
+                "INSERT INTO cve_events (cve_id, kind, title, detail, severity, score, payload_json, source, seen_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+            );
+            $hasEvent = $db->prepare(
+                "SELECT 1 FROM cve_events WHERE cve_id = ? AND kind = ? LIMIT 1"
+            );
 
             $count = 0;
+            $newKev = 0;
             foreach ($vulns as $v) {
                 if (!is_array($v)) {
                     continue;
@@ -700,6 +717,34 @@ class CveSync
                 if ($vendor !== '' && $productName !== '') {
                     $product->execute([$cveId, $vendor, $productName]);
                 }
+
+                if (!isset($existingKev[$cveId])) {
+                    $hasEvent->execute([$cveId, 'kev_added']);
+                    $already = $hasEvent->fetchColumn();
+                    $hasEvent->closeCursor();
+                    if ($already === false) {
+                        $title = $name !== '' ? $name : $cveId;
+                        $detail = trim($vendor . ' ' . $productName);
+                        $payload = json_encode([
+                            'vendor' => $vendor,
+                            'product' => $productName,
+                            'date_added' => (string)($v['dateAdded'] ?? ''),
+                            'due_date' => (string)($v['dueDate'] ?? ''),
+                            'ransomware' => (string)($v['knownRansomwareCampaignUse'] ?? ''),
+                        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                        $evt->execute([
+                            $cveId,
+                            'kev_added',
+                            $title,
+                            $detail !== '' ? $detail : null,
+                            'critical',
+                            null,
+                            $payload !== false ? $payload : null,
+                            'cisa-kev',
+                        ]);
+                        $newKev++;
+                    }
+                }
                 $count++;
             }
 
@@ -713,6 +758,7 @@ class CveSync
 
         return [
             'count'    => $count,
+            'new'      => $newKev,
             'source'   => (string)$catalog['source'],
             'version'  => (string)($catalog['version'] ?? ''),
             'released' => (string)($catalog['released'] ?? ''),
