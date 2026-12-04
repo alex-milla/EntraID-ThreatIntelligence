@@ -147,6 +147,12 @@ $quickViews = [
             <i class="material-icons icon-14" aria-hidden="true">summarize</i>
             Informe
         </a>
+        <a href="<?= e(base_url('modules/cve/vm/attack-layer?' . http_build_query(array_merge($queryBase, ['open' => 1])))) ?>"
+           class="inline-flex items-center gap-2 px-3 py-2 border border-line text-xs font-medium rounded-lg hover:bg-muted transition-colors"
+           title="Exportar capa ATT&CK Navigator (JSON) de los casos abiertos filtrados">
+            <i class="material-icons icon-14" aria-hidden="true">hub</i>
+            ATT&amp;CK
+        </a>
     </div>
 </div>
 

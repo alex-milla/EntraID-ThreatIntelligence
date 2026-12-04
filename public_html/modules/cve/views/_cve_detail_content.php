@@ -306,6 +306,44 @@ try {
             <?php endif; ?>
         </div>
 
+        <?php $attackTechniques = is_array($attackTechniques ?? null) ? $attackTechniques : []; ?>
+        <div class="card p-6">
+            <div class="flex items-start justify-between gap-2 mb-3">
+                <div>
+                    <h2 class="text-sm font-semibold">MITRE ATT&amp;CK</h2>
+                    <p class="text-[10px] text-ink-soft mt-0.5">Mapeo CTID cuando existe; si no, derivado (CWE/CVSS).</p>
+                </div>
+            </div>
+            <?php if ($attackTechniques === []): ?>
+                <p class="text-sm text-ink-muted">Sin mapeo ATT&amp;CK disponible.</p>
+            <?php else: ?>
+                <div class="space-y-2">
+                    <?php foreach ($attackTechniques as $t): ?>
+                        <?php
+                        $tid = (string)($t['technique'] ?? '');
+                        $tname = (string)($t['name'] ?? $tid);
+                        $tsrc = (string)($t['source'] ?? 'derived');
+                        $treason = (string)($t['reason'] ?? '');
+                        $tactic = (string)($t['tactic'] ?? '');
+                        $srcClass = $tsrc === 'ctid'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                            : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300';
+                        ?>
+                        <div class="flex items-start gap-2 text-xs">
+                            <span class="inline-flex px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300 font-mono text-[10px] font-semibold whitespace-nowrap"><?= e($tid) ?></span>
+                            <div class="min-w-0">
+                                <p class="text-ink m-0"><?= e($tname) ?><?php if ($tactic !== ''): ?> <span class="text-ink-soft">(<?= e($tactic) ?>)</span><?php endif; ?></p>
+                                <p class="text-[10px] text-ink-soft m-0">
+                                    <span class="inline-flex px-1 py-0 rounded <?= $srcClass ?>"><?= $tsrc === 'ctid' ? 'CTID verificado' : 'Derivado' ?></span>
+                                    <?php if ($treason !== ''): ?> <span class="ml-1"><?= e($treason) ?></span><?php endif; ?>
+                                </p>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </div>
+
         <div class="card p-6">
             <h2 class="text-sm font-semibold mb-3">Explotación</h2>
             <?php if (!empty($kev)): ?>

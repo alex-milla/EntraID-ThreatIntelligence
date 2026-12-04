@@ -119,6 +119,11 @@ $flashData = is_array($flashData) ? $flashData : [];
     </div>
     <span class="spacer"></span>
     <?php if ($group !== null): ?>
+        <a href="<?= e($base . '/group/' . (int)$group['id'] . '/attack-layer') ?>"
+           class="inline-flex items-center gap-1.5 px-3 py-2 border border-line text-xs font-medium rounded-lg hover:bg-muted transition-colors"
+           title="Exportar capa ATT&CK Navigator (JSON)">
+            <?= icon('hub', 14) ?> ATT&amp;CK Navigator
+        </a>
         <form method="POST" action="<?= e($base . '/group/' . (int)$group['id'] . '/delete') ?>"
               onsubmit="return confirm('¿Eliminar el grupo y su plan de actuación? Los CVE del catálogo no se tocan.');">
             <?= Csrf::field() ?>

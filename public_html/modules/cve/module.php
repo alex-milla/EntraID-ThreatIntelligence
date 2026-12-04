@@ -94,6 +94,7 @@ class Module_Cve extends BaseModule
             ['method' => 'POST', 'pattern' => 'vm/{caseId}/evidence/pin', 'handler' => [$this, 'vmPinEvidence']],
             ['method' => 'POST', 'pattern' => 'vm/reopen',      'handler' => [$this, 'vmReopenCase']],
             ['method' => 'GET',  'pattern' => 'vm/report',      'handler' => [$this, 'vmReport']],
+            ['method' => 'GET',  'pattern' => 'vm/attack-layer', 'handler' => [$this, 'vmAttackLayer']],
             ['method' => 'GET',  'pattern' => 'vm/{caseId}/panel', 'handler' => [$this, 'vmCasePanel']],
             ['method' => 'GET',  'pattern' => 'vm/{caseId}/cve-info', 'handler' => [$this, 'vmCveInfo']],
             ['method' => 'POST', 'pattern' => 'vm/{caseId}/ai-report', 'handler' => [$this, 'vmGenerateCveReport']],
@@ -2088,6 +2089,78 @@ class Module_Cve extends BaseModule
      * Informe ejecutivo del seguimiento. Todos los números se calculan en
      * backend sobre los casos guardados; no se envía nada a la IA.
      */
+    public function vmAttackLayer(array $params = []): void
+    {
+        Auth::require();
+
+        $filters = [
+            'company'  => max(0, (int)($_GET['company'] ?? 0)),
+            'status'   => trim((string)($_GET['vm_status'] ?? '')),
+            'priority' => trim((string)($_GET['vm_priority'] ?? '')),
+            'due'      => trim((string)($_GET['vm_due'] ?? '')),
+            'q'        => trim((string)($_GET['vm_q'] ?? '')),
+            'sort'     => trim((string)($_GET['vm_sort'] ?? 'due')),
+            'group'    => trim((string)($_GET['vm_group'] ?? 'cve')) === 'software' ? 'software' : 'cve',
+        ];
+        $onlyOpen = (string)($_GET['open'] ?? '1') !== '0';
+        $cases = $this->listVmCases($filters);
+
+        $items = [];
+        foreach ($cases as $case) {
+            $status = (string)($case['status'] ?? 'detected');
+            if ($onlyOpen && class_exists('VmCases') && VmCases::isClosed($status)) {
+                continue;
+            }
+            $cveId = strtoupper(trim((string)($case['cve_id'] ?? '')));
+            if ($cveId === '') continue;
+            $cweIds = [];
+            $cveRow = CveDatabase::fetchOne("SELECT cve_id, description, cvss_v3_vector, cvss_v3_score FROM cve_catalog WHERE cve_id = ?", [$cveId]);
+            if (is_array($cveRow)) {
+                $decoded = json_decode((string)($cveRow['cwe_ids'] ?? '[]'), true);
+                $cweIds = is_array($decoded) ? $decoded : [];
+            }
+            $score = class_exists('CveScore') ? CveScore::calculate([
+                'cvss' => $case['catalog_cvss'] ?? ($cveRow['cvss_v3_score'] ?? null),
+                'epss' => $case['catalog_epss'] ?? null,
+                'kev'  => !empty($case['kev_id']),
+                'has_exploit' => !empty($case['has_exploit']),
+                'has_alerts' => !empty($case['has_alerts']),
+                'exposed_machines' => (int)($case['exposed_machines'] ?? 0),
+            ]) : ['final' => 0];
+            $techniques = class_exists('CveAttackMap') ? CveAttackMap::techniques(
+                is_array($cveRow) ? $cveRow : ['cve_id' => $cveId],
+                [
+                    'cve_id' => $cveId,
+                    'cwes' => $cweIds,
+                    'kev' => !empty($case['kev_id']),
+                    'description' => (string)($cveRow['description'] ?? ''),
+                    'cvss_vector' => (string)($cveRow['cvss_v3_vector'] ?? ''),
+                ]
+            ) : [];
+            if ($techniques === []) continue;
+            $items[] = [
+                'cve_id' => $cveId,
+                'score' => (int)($score['final'] ?? 0),
+                'comment' => $cveId . ' (score ' . (int)($score['final'] ?? 0) . ')',
+                'techniques' => $techniques,
+            ];
+        }
+
+        $layer = class_exists('CveAttackMap')
+            ? CveAttackMap::toNavigatorLayer($items, [
+                'name' => 'EntraID TI - Mesa de trabajo CVE',
+                'description' => 'Capa ATT&CK generada desde la Mesa de trabajo (casos abiertos). Score contextual 0-100.',
+            ])
+            : ['error' => 'CveAttackMap no disponible'];
+
+        $json = json_encode($layer, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Content-Disposition: attachment; filename="attack-layer-vm.json"');
+        header('Cache-Control: no-store');
+        echo $json !== false ? $json : '{"error":"No se pudo generar la capa"}';
+        exit;
+    }
+
     public function vmReport(array $params = []): void
     {
         Auth::require();
@@ -3909,6 +3982,20 @@ class Module_Cve extends BaseModule
             $cve['description_display_lang'] = (string)($cve['description_lang'] ?? 'en');
         }
 
+        $attackTechniques = [];
+        if (class_exists('CveAttackMap')) {
+            $attackTechniques = CveAttackMap::techniques(
+                is_array($cve) ? $cve : [],
+                [
+                    'cve_id' => $cveId,
+                    'cwes' => $cwes,
+                    'kev' => $kev !== null,
+                    'description' => (string)($cve['description'] ?? ''),
+                    'cvss_vector' => (string)($cve['cvss_v3_vector'] ?? ''),
+                ]
+            );
+        }
+
         return [
             'cveId'      => $cveId,
             'cve'        => $cve,
@@ -3920,6 +4007,7 @@ class Module_Cve extends BaseModule
             'priority'   => $priority,
             'ssvc'       => $ssvc,
             'score'      => $score ?? null,
+            'attackTechniques' => $attackTechniques,
         ];
     }
 

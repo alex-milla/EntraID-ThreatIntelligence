@@ -92,6 +92,7 @@ class Module_ExposedReport extends BaseModule
         return [
             ['method' => 'GET',  'pattern' => '',                     'handler' => [$this, 'index']],
             ['method' => 'GET',  'pattern' => 'group/{id}',            'handler' => [$this, 'showGroup']],
+            ['method' => 'GET',  'pattern' => 'group/{id}/attack-layer','handler' => [$this, 'groupAttackLayer']],
             ['method' => 'GET',  'pattern' => 'related/{id}',          'handler' => [$this, 'showRelated']],
             ['method' => 'POST', 'pattern' => 'upload',                'handler' => [$this, 'upload']],
             ['method' => 'POST', 'pattern' => 'snapshot/delete',       'handler' => [$this, 'deleteSnapshot']],
@@ -411,6 +412,83 @@ class Module_ExposedReport extends BaseModule
         Auth::require();
         $groupId = (int)($params['id'] ?? 0);
         $this->renderGroup($groupId);
+    }
+
+    /** GET group/{id}/attack-layer — capa ATT&CK Navigator para el grupo. */
+    public function groupAttackLayer(array $params = []): void
+    {
+        Auth::require();
+        $groupId = (int)($params['id'] ?? 0);
+        $group = ExposedConsoleStore::getGroup($groupId);
+        if (!is_array($group)) {
+            http_response_code(404);
+            header('Content-Type: application/json; charset=utf-8');
+            echo '{"error":"Grupo no encontrado"}';
+            exit;
+        }
+
+        $rows = CveDatabase::fetchAll(
+            "SELECT c.cve_id, c.severity, c.cvss, c.epss, c.has_exploit, c.has_alerts,
+                    c.has_known_threats, c.exploit_kit, c.exposed_machines, c.description,
+                    c.zero_day,
+                    CASE WHEN k.cve_id IS NOT NULL THEN 1 ELSE 0 END AS is_kev,
+                    cat.cvss_v3_vector, cat.description AS catalog_description
+             FROM exposed_group_cves gc
+             JOIN exposed_cves c ON c.cve_id = gc.cve_id
+             LEFT JOIN cve_kev k ON k.cve_id = gc.cve_id
+             LEFT JOIN cve_catalog cat ON cat.cve_id = gc.cve_id
+             WHERE gc.group_id = ?
+             ORDER BY c.cvss DESC",
+            [$groupId]
+        );
+        $rows = is_array($rows) ? $rows : [];
+
+        $items = [];
+        foreach ($rows as $row) {
+            $cveId = strtoupper(trim((string)($row['cve_id'] ?? '')));
+            if ($cveId === '') continue;
+            $score = class_exists('CveScore') ? CveScore::calculate([
+                'cvss' => $row['cvss'] ?? null,
+                'epss' => $row['epss'] ?? null,
+                'kev'  => !empty($row['is_kev']),
+                'has_exploit' => (int)($row['has_exploit'] ?? 0) === 1,
+                'exploit_kit' => (int)($row['exploit_kit'] ?? 0) === 1,
+                'has_alerts' => (int)($row['has_alerts'] ?? 0) === 1,
+                'exposed_machines' => (int)($row['exposed_machines'] ?? 0),
+            ]) : ['final' => 0];
+            $cwes = [];
+            $cweRow = CveDatabase::fetchOne("SELECT cwe_ids FROM cve_catalog WHERE cve_id = ?", [$cveId]);
+            if (is_array($cweRow)) {
+                $decoded = json_decode((string)($cweRow['cwe_ids'] ?? '[]'), true);
+                $cwes = is_array($decoded) ? $decoded : [];
+            }
+            $techniques = class_exists('CveAttackMap') ? CveAttackMap::techniques(
+                ['cve_id' => $cveId, 'cvss_v3_vector' => (string)($row['cvss_v3_vector'] ?? ''), 'description' => (string)($row['catalog_description'] ?? $row['description'] ?? '')],
+                ['cve_id' => $cveId, 'cwes' => $cwes, 'kev' => !empty($row['is_kev']), 'description' => (string)($row['catalog_description'] ?? $row['description'] ?? ''), 'cvss_vector' => (string)($row['cvss_v3_vector'] ?? '')]
+            ) : [];
+            if ($techniques === []) continue;
+            $items[] = [
+                'cve_id' => $cveId,
+                'score' => (int)($score['final'] ?? 0),
+                'comment' => $cveId . ' (score ' . (int)($score['final'] ?? 0) . ', ' . (int)($row['exposed_machines'] ?? 0) . ' equipos)',
+                'techniques' => $techniques,
+            ];
+        }
+
+        $name = trim((string)($group['name'] ?? 'Grupo'));
+        $layer = class_exists('CveAttackMap')
+            ? CveAttackMap::toNavigatorLayer($items, [
+                'name' => 'EntraID TI - ' . $name,
+                'description' => 'Capa ATT&CK generada desde el grupo de Equipos expuestos "' . $name . '".',
+            ])
+            : ['error' => 'CveAttackMap no disponible'];
+
+        $json = json_encode($layer, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Content-Disposition: attachment; filename="attack-layer-group-' . $groupId . '.json"');
+        header('Cache-Control: no-store');
+        echo $json !== false ? $json : '{"error":"No se pudo generar la capa"}';
+        exit;
     }
 
     /** POST group/{id}/remove-cve */
