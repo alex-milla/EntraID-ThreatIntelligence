@@ -195,6 +195,62 @@ try {
             </dl>
         </div>
 
+        <?php if (!empty($score) && is_array($score)): ?>
+            <?php
+            $scoreBand = (string)($score['band'] ?? 'low');
+            $scoreBadge = CveScore::badge($scoreBand);
+            $scoreFinal = (int)($score['final'] ?? 0);
+            $scoreSteps = is_array($score['steps'] ?? null) ? $score['steps'] : [];
+            $scoreFixed = is_array($score['fixed'] ?? null) ? $score['fixed'] : [];
+            ?>
+            <div class="card p-6">
+                <div class="flex items-start justify-between gap-3 mb-3">
+                    <div>
+                        <h2 class="text-sm font-semibold">Score contextual</h2>
+                        <p class="text-[10px] text-ink-soft mt-0.5">Desglose auditable (base CVSS + exposición + explotación + EPSS, tope 100).</p>
+                    </div>
+                    <div class="text-right">
+                        <span class="inline-flex items-center justify-center min-w-[3rem] px-2 py-1 rounded-lg text-sm font-bold <?= e((string)($scoreBadge['class'] ?? 'bg-gray-200 text-gray-700')) ?>">
+                            <?= $scoreFinal ?>
+                        </span>
+                        <p class="text-[10px] text-ink-soft mt-1"><?= e((string)($score['band_label'] ?? $scoreBand)) ?></p>
+                    </div>
+                </div>
+                <ol class="space-y-1.5 text-xs">
+                    <?php foreach ($scoreSteps as $step): ?>
+                        <?php
+                        $prefix = (string)($step['prefix'] ?? '');
+                        $val = $step['value'] ?? 0;
+                        $valText = is_numeric($val) ? CveScore::fmtNum($val) : (string)$val;
+                        ?>
+                        <li class="flex items-start justify-between gap-3">
+                            <span class="text-ink-muted">
+                                <span class="font-semibold text-ink"><?= e($prefix . $valText) ?></span>
+                                <span class="ml-1"><?= e((string)($step['label'] ?? '')) ?></span>
+                                <span class="text-ink-soft">· <?= e((string)($step['detail'] ?? '')) ?></span>
+                            </span>
+                        </li>
+                    <?php endforeach; ?>
+                    <li class="flex items-start justify-between gap-3 border-t border-line-subtle pt-2 mt-2">
+                        <span class="text-ink-muted">
+                            <span class="font-semibold text-ink"><?= e(CveScore::fmtNum($score['raw'] ?? $scoreFinal)) ?> → <?= $scoreFinal ?></span>
+                            <span class="ml-1"><?= !empty($score['capped']) ? '(tope 100)' : '(sin tope)' ?></span>
+                            <span class="text-ink-soft">· SLA orientativo <?= (int)($score['sla_days'] ?? 0) ?> días</span>
+                        </span>
+                    </li>
+                </ol>
+                <?php if (!empty($scoreFixed['version'])): ?>
+                    <p class="text-[11px] text-ink-muted mt-3">
+                        <span class="font-medium">Corrección:</span> actualizar a <span class="font-mono"><?= e((string)$scoreFixed['version']) ?></span>
+                        <span class="text-ink-soft">(<?= e((string)($scoreFixed['source'] ?? 'detectado')) ?>)</span>
+                    </p>
+                <?php endif; ?>
+                <?php if (!empty($score['cvss_missing'])): ?>
+                    <p class="text-[10px] text-amber-700 dark:text-amber-300 mt-2">CVSS ausente: se usa 5.0 provisional hasta que NVD/CVE.org publique la puntuación.</p>
+                <?php endif; ?>
+            </div>
+        <?php endif; ?>
+
         <?php if (!empty($ssvc) && !empty($ssvc['points'])): ?>
             <div class="card p-6">
                 <div class="flex items-start justify-between gap-2 mb-2">

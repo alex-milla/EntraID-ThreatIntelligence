@@ -115,18 +115,39 @@ $slaBar = RemediationSla::barClasses();
                             $slaLabel = (string)($sla['label'] ?? '—');
                             $slaPct = (int)($sla['pct'] ?? 0);
                             $isMarked = (string)($row['state'] ?? '') === 'en_informe';
+                            $qScore = class_exists('CveScore') ? CveScore::calculate([
+                                'cvss' => $row['cvss'] ?? null,
+                                'epss' => $row['epss'] ?? null,
+                                'kev' => !empty($row['kev']),
+                                'has_exploit' => !empty($row['has_exploit']),
+                                'has_alerts' => !empty($row['has_alerts']),
+                                'exposed_machines' => (int)($row['machines'] ?? 0),
+                            ]) : null;
+                            $qScoreBadge = is_array($qScore) ? CveScore::badge((string)($qScore['band'] ?? 'low')) : null;
+                            $qPublished = trim((string)($row['published_on'] ?? ''));
+                            $qAgeDays = $qPublished !== '' ? (int)floor((time() - strtotime($qPublished)) / 86400) : null;
                             ?>
                             <tr class="hover:bg-muted/40">
                                 <td class="px-4 py-2">
-                                    <a href="<?= e(base_url('modules/cve/detail/' . urlencode($cveId))) ?>"
-                                       class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
-                                        <?= e($cveId) ?>
-                                    </a>
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <?php if (is_array($qScore) && $qScoreBadge): ?>
+                                            <span class="inline-flex items-center justify-center min-w-[2rem] px-1.5 py-0.5 rounded text-[10px] font-bold <?= e((string)($qScoreBadge['class'] ?? '')) ?>" title="Score contextual 0-100"><?= (int)$qScore['final'] ?></span>
+                                        <?php endif; ?>
+                                        <a href="<?= e(base_url('modules/cve/detail/' . urlencode($cveId))) ?>"
+                                           class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
+                                            <?= e($cveId) ?>
+                                        </a>
+                                    </div>
                                     <?php if ((string)($row['product_name'] ?? '') !== ''): ?>
-                                        <p class="text-[10px] text-ink-soft m-0 mt-0.5 truncate max-w-[220px]">
+                                        <p class="text-[10px] text-ink-soft m-0 mt-0.5 truncate max-w-[260px]">
                                             <?= e((string)$row['product_name']) ?>
                                         </p>
                                     <?php endif; ?>
+                                    <p class="text-[10px] text-ink-soft m-0 mt-0.5">
+                                        <?php if ($row['cvss'] !== null): ?>CVSS <?= e(number_format((float)$row['cvss'], 1, '.', '')) ?><?php endif; ?>
+                                        <?php if ($row['epss'] !== null): ?> · EPSS <?= e(number_format((float)$row['epss'] * 100, 1, ',', '')) ?>%<?php endif; ?>
+                                        <?php if ($qAgeDays !== null && $qAgeDays >= 0): ?> · publicado hace <?= (int)$qAgeDays ?> d<?php endif; ?>
+                                    </p>
                                 </td>
                                 <td class="px-3 py-2">
                                     <?php if ($severity !== ''): ?>

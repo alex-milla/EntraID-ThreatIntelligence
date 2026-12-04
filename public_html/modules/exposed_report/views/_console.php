@@ -561,6 +561,18 @@ $flashData = is_array($flashData) ? $flashData : [];
                                         if ((int)($row['no_security_update'] ?? 0) === 1) {
                                             $badges[] = ['no upd', 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'];
                                         }
+                                        $rowScore = class_exists('CveScore') ? CveScore::calculate([
+                                            'cvss' => $row['cvss'] ?? null,
+                                            'epss' => $row['epss'] ?? null,
+                                            'kev' => !empty($row['is_kev']) || !empty($row['kev']),
+                                            'has_exploit' => (int)($row['has_exploit'] ?? 0) === 1,
+                                            'exploit_kit' => (int)($row['exploit_kit'] ?? 0) === 1,
+                                            'has_alerts' => (int)($row['has_alerts'] ?? 0) === 1,
+                                            'exposed_machines' => (int)($row['exposed_machines'] ?? 0),
+                                        ]) : null;
+                                        $rowScoreBadge = is_array($rowScore) ? CveScore::badge((string)($rowScore['band'] ?? 'low')) : null;
+                                        $rowFixed = class_exists('CveScore') ? CveScore::resolveFixedVersion(['description' => (string)($row['description'] ?? '')]) : ['version' => ''];
+                                        $rowAge = $row['age_days'] !== null ? (int)$row['age_days'] : null;
                                         ?>
                                         <tr class="hover:bg-muted/50">
                                             <td class="px-3 py-2">
@@ -568,10 +580,25 @@ $flashData = is_array($flashData) ? $flashData : [];
                                                        class="exposed-row-check rounded border-line-strong">
                                             </td>
                                             <td class="px-3 py-2">
-                                                <a href="<?= e(base_url('modules/cve/detail/' . urlencode($cveId))) ?>"
-                                                   class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
-                                                    <?= e($cveId) ?>
-                                                </a>
+                                                <div class="flex items-center gap-2 flex-wrap">
+                                                    <?php if (is_array($rowScore) && $rowScoreBadge): ?>
+                                                        <span class="inline-flex items-center justify-center min-w-[2rem] px-1.5 py-0.5 rounded text-[10px] font-bold <?= e((string)($rowScoreBadge['class'] ?? '')) ?>" title="Score contextual 0-100"><?= (int)$rowScore['final'] ?></span>
+                                                    <?php endif; ?>
+                                                    <a href="<?= e(base_url('modules/cve/detail/' . urlencode($cveId))) ?>"
+                                                       class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
+                                                        <?= e($cveId) ?>
+                                                    </a>
+                                                </div>
+                                                <div class="mt-0.5 text-[10px] text-ink-soft truncate max-w-[260px]">
+                                                    <?php
+                                                    $metaParts = [];
+                                                    if (!empty($rowFixed['version'])) $metaParts[] = 'fix ' . (string)$rowFixed['version'];
+                                                    if ($row['cvss'] !== null) $metaParts[] = 'CVSS ' . number_format((float)$row['cvss'], 1);
+                                                    if ($row['epss'] !== null) $metaParts[] = 'EPSS ' . number_format((float)$row['epss'] * 100, 1) . '%';
+                                                    if ($rowAge !== null) $metaParts[] = $rowAge . ' d';
+                                                    echo e(implode(' · ', $metaParts));
+                                                    ?>
+                                                </div>
                                             </td>
                                             <td class="px-3 py-2 whitespace-nowrap">
                                                 <?php

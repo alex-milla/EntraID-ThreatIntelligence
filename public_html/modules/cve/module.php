@@ -3267,6 +3267,7 @@ class Module_Cve extends BaseModule
                      FROM vm_findings f
                      WHERE f.case_id = vm.id AND TRIM(COALESCE(f.product, '')) <> '') AS finding_products,
                     c.severity AS catalog_severity, c.cvss_v3_score AS catalog_cvss,
+                    c.published_at AS catalog_published_at, c.description AS catalog_description,
                     e.epss AS catalog_epss, k.cve_id AS kev_id,
                     i.filename AS import_filename, i.export_date AS import_export_date
              FROM vm_cases vm
@@ -3767,6 +3768,17 @@ class Module_Cve extends BaseModule
         $kev = CveDatabase::fetchOne("SELECT * FROM cve_kev WHERE cve_id = ?", [$cveId]);
         $epss = CveDatabase::fetchOne("SELECT * FROM cve_epss WHERE cve_id = ?", [$cveId]);
         $exploits = CveExploit::getForCve($cveId);
+        $exploitIndex = CveDatabase::fetchAll(
+            "SELECT source, COUNT(*) AS c FROM cve_exploit_index WHERE cve_id = ? GROUP BY source",
+            [$cveId]
+        );
+        $exploitIndex = is_array($exploitIndex) ? $exploitIndex : [];
+        $msfCount = 0;
+        $exploitDbCount = 0;
+        foreach ($exploitIndex as $er) {
+            if ((string)($er['source'] ?? '') === 'metasploit') $msfCount = (int)($er['c'] ?? 0);
+            if ((string)($er['source'] ?? '') === 'exploitdb') $exploitDbCount = (int)($er['c'] ?? 0);
+        }
 
         $cvssForPriority = $cve['cvss_v3_score'] !== null
             ? (float)$cve['cvss_v3_score']
@@ -3805,6 +3817,7 @@ class Module_Cve extends BaseModule
             'epss'       => $epss,
             'priority'   => $priority,
             'ssvc'       => $ssvc,
+            'score'      => $score ?? null,
         ];
     }
 

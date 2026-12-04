@@ -37,6 +37,22 @@ foreach (preg_split('/[;,]+/', $productSource) ?: [] as $pair) {
 $isAbsent = !empty($vmLatestImportCves)
     && !isset($vmLatestImportCves[strtoupper((string)$caseRow['cve_id'])])
     && !VmCases::isClosed($rowStatus);
+
+$vmRowScore = null;
+if (class_exists('CveScore')) {
+    $vmRowScore = CveScore::calculate([
+        'cvss' => $caseRow['catalog_cvss'] ?? null,
+        'epss' => $caseRow['catalog_epss'] ?? null,
+        'kev'  => !empty($caseRow['kev_id']),
+        'has_exploit' => !empty($caseRow['has_exploit']),
+        'has_alerts' => !empty($caseRow['has_alerts']),
+        'exposed_machines' => (int)($caseRow['exposed_machines'] ?? 0),
+    ]);
+}
+$vmRowScoreFinal = is_array($vmRowScore) ? (int)($vmRowScore['final'] ?? 0) : null;
+$vmRowScoreBadge = is_array($vmRowScore) ? CveScore::badge((string)($vmRowScore['band'] ?? 'low')) : null;
+$vmRowCvss = $caseRow['catalog_cvss'] ?? null;
+$vmRowEpss = $caseRow['catalog_epss'] ?? null;
 ?>
 <tr class="hover:bg-muted/50">
     <td class="px-3 py-2 align-top">
@@ -47,14 +63,18 @@ $isAbsent = !empty($vmLatestImportCves)
         <?php endif; ?>
     </td>
     <td class="px-3 py-2">
-        <a href="<?= base_url('modules/cve/detail/' . urlencode((string)$caseRow['cve_id']) . '/panel') ?>"
-           data-vm-panel data-vm-title="<?= e((string)$caseRow['cve_id']) ?>"
-           class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
-            <?= e((string)$caseRow['cve_id']) ?>
-        </a>
-        <?php if (!empty($caseRow['kev_id'])): ?>
-            <span class="ml-1 inline-flex px-1 py-0.5 rounded bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300 text-[9px] font-semibold">KEV</span>
-        <?php endif; ?>
+        <div class="flex items-center gap-2 flex-wrap">
+            <?php if ($vmRowScoreFinal !== null && $vmRowScoreBadge !== null): ?>
+                <span class="inline-flex items-center justify-center min-w-[2rem] px-1.5 py-0.5 rounded text-[10px] font-bold <?= e((string)($vmRowScoreBadge['class'] ?? 'bg-gray-200 text-gray-700')) ?>" title="Score contextual 0-100 (<?= e((string)($vmRowScore['band_label'] ?? '')) ?>)"><?= $vmRowScoreFinal ?></span>
+            <?php endif; ?>
+            <a href="<?= base_url('modules/cve/detail/' . urlencode((string)$caseRow['cve_id']) . '/panel') ?>"
+               data-vm-panel data-vm-title="<?= e((string)$caseRow['cve_id']) ?>"
+               class="font-mono font-medium text-brand-600 dark:text-brand-300 hover:underline">
+                <?= e((string)$caseRow['cve_id']) ?>
+            </a>
+            <?php if (!empty($caseRow['kev_id'])): ?>
+                <span class="inline-flex px-1 py-0.5 rounded bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300 text-[9px] font-semibold">KEV</span>
+            <?php endif; ?>
         <span class="ml-1 inline-flex px-1 py-0.5 rounded text-[9px] <?= $rowSource === 'catalog' ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' ?>"
               title="<?= e($sourceLabels[$rowSource] ?? $rowSource) ?>">
             <?= $rowSource === 'catalog' ? 'Mis CVE' : 'TVM' ?>
@@ -67,6 +87,13 @@ $isAbsent = !empty($vmLatestImportCves)
             <span class="ml-1 inline-flex px-1 py-0.5 rounded text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
                   title="No aparece en la última importación de Defender; no se cierra automáticamente">Ausente</span>
         <?php endif; ?>
+        </div>
+        <div class="mt-1 text-[10px] text-ink-soft flex flex-wrap gap-x-2 gap-y-0.5">
+            <?php if ($vmRowCvss !== null && $vmRowCvss !== ''): ?><span>CVSS <?= e(number_format((float)$vmRowCvss, 1)) ?></span><?php endif; ?>
+            <?php if ($vmRowEpss !== null && $vmRowEpss !== ''): ?><span>EPSS <?= e(number_format((float)$vmRowEpss * 100, 1)) ?>%</span><?php endif; ?>
+            <?php if (!empty($caseRow['catalog_published_at'])): ?><span>Publicado <?= e($fmtDate((string)$caseRow['catalog_published_at'])) ?></span><?php endif; ?>
+            <?php if ($vmRowScoreFinal !== null): ?><span class="font-medium text-ink-muted">Score <?= $vmRowScoreFinal ?>/100</span><?php endif; ?>
+        </div>
     </td>
     <td class="px-3 py-2 max-w-[220px]">
         <?php if ($productLabels === []): ?>

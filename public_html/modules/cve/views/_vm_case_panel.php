@@ -335,6 +335,64 @@ $pinnedNotes = array_values(array_filter(
             </p>
         </div>
     </details>
+    <?php
+    $vmScore = null;
+    if (class_exists('CveScore')) {
+        $vmScore = CveScore::calculate([
+            'cvss' => $riskCvss !== null ? (float)$riskCvss : ($case['catalog_cvss'] ?? null),
+            'epss' => $riskEpss !== null ? (float)$riskEpss : ($case['catalog_epss'] ?? null),
+            'kev' => $riskKev,
+            'metasploit' => false,
+            'exploitdb' => false,
+            'poc_github' => false,
+            'has_exploit' => !empty($case['has_exploit']) || !empty($factors['exploit']),
+            'has_alerts' => !empty($case['has_alerts']) || !empty($factors['alerts']),
+            'exposed_machines' => (int)($case['exposed_machines'] ?? ($factors['exposed_machines'] ?? 0)),
+        ]);
+        $vmScore['fixed'] = CveScore::resolveFixedVersion([
+            'description' => (string)($case['catalog_description'] ?? $case['description'] ?? ''),
+        ]);
+    }
+    ?>
+
+    <?php if (!empty($vmScore) && is_array($vmScore)): ?>
+        <?php $vmScoreBadge = CveScore::badge((string)($vmScore['band'] ?? 'low')); ?>
+        <details class="border border-line rounded-lg bg-muted/40" data-vm-score-waterfall>
+            <summary class="px-3 py-2 cursor-pointer text-xs font-semibold text-ink flex items-center justify-between gap-2">
+                <span>Score contextual (0–100)</span>
+                <span class="inline-flex items-center gap-2">
+                    <span class="inline-flex items-center justify-center min-w-[2.5rem] px-2 py-0.5 rounded-md text-[11px] font-bold <?= e((string)($vmScoreBadge['class'] ?? '')) ?>"><?= (int)($vmScore['final'] ?? 0) ?></span>
+                    <span class="text-[10px] font-normal text-ink-soft"><?= e((string)($vmScore['band_label'] ?? '')) ?></span>
+                </span>
+            </summary>
+            <div class="px-3 py-3 border-t border-line-subtle space-y-1.5">
+                <ol class="space-y-1 text-[11px]">
+                    <?php foreach ((array)($vmScore['steps'] ?? []) as $step): ?>
+                        <?php $prefix = (string)($step['prefix'] ?? ''); $val = $step['value'] ?? 0; $valText = is_numeric($val) ? CveScore::fmtNum($val) : (string)$val; ?>
+                        <li class="flex items-start justify-between gap-3">
+                            <span class="text-ink-muted">
+                                <span class="font-semibold text-ink"><?= e($prefix . $valText) ?></span>
+                                <span class="ml-1"><?= e((string)($step['label'] ?? '')) ?></span>
+                                <span class="text-ink-soft">· <?= e((string)($step['detail'] ?? '')) ?></span>
+                            </span>
+                        </li>
+                    <?php endforeach; ?>
+                    <li class="border-t border-line-subtle pt-1 mt-1 text-ink-muted">
+                        <span class="font-semibold text-ink"><?= e(CveScore::fmtNum($vmScore['raw'] ?? 0)) ?> → <?= (int)($vmScore['final'] ?? 0) ?></span>
+                        <span class="ml-1"><?= !empty($vmScore['capped']) ? '(tope 100)' : '' ?></span>
+                        <span class="text-ink-soft">· SLA orientativo <?= (int)($vmScore['sla_days'] ?? 0) ?> días</span>
+                    </li>
+                </ol>
+                <?php if (!empty($vmScore['fixed']['version'])): ?>
+                    <p class="text-[10px] text-ink-muted">Corrección: <span class="font-mono"><?= e((string)$vmScore['fixed']['version']) ?></span> <span class="text-ink-soft">(<?= e((string)($vmScore['fixed']['source'] ?? '')) ?>)</span></p>
+                <?php endif; ?>
+                <?php if (!empty($vmScore['cvss_missing'])): ?>
+                    <p class="text-[10px] text-amber-700 dark:text-amber-300">CVSS ausente: base provisional 5.0.</p>
+                <?php endif; ?>
+            </div>
+        </details>
+    <?php endif; ?>
+
 
     <!-- Pestañas internas de la ficha -->
     <div class="flex items-center gap-1 border-b border-line" role="tablist" aria-label="Detalle del caso">
