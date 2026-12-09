@@ -644,6 +644,8 @@ class Module_TiTracker extends BaseModule
             'indicatorType' => 'malicious-activity',
             'confidence'    => null,
             'ip_direction'  => 'ip-dst',
+            'stix_mode'     => $format === 'ms-import-json' ? 'ms-array' : 'bundle',
+            'max_age_days'  => max(0, min(3650, (int)($input['max_age_days'] ?? 0))),
         ]);
 
         $result = $exporter->files($rows, $format, false);

@@ -77,6 +77,16 @@ final class ThreatfoxExport
     private ?int $confOverride = null;
     /** Dirección IP para los atributos MISP: ip-src | ip-dst | both. */
     private string $ipDirection = 'ip-dst';
+    /** Contenedor STIX: bundle (TAXII) o array plano (import de Microsoft). */
+    private string $stixMode = 'bundle';
+    /** Tope de antigüedad en días (0 = sin tope). */
+    private int $maxAgeDays = 0;
+
+    /** SCOs que Microsoft Sentinel/Defender admite en los patrones. */
+    private const MICROSOFT_PATTERN_TYPES = [
+        'file', 'ipv4-addr', 'ipv6-addr', 'domain-name', 'url',
+        'user-account', 'email-addr', 'windows-registry-key',
+    ];
 
     /**
      * @param array{sourceName?:string, threatActor?:string, tags?:string, indicatorType?:string, confidence?:int|null, ip_direction?:string} $config
@@ -99,6 +109,12 @@ final class ThreatfoxExport
         if (in_array($direction, ['ip-src', 'ip-dst', 'both'], true)) {
             $this->ipDirection = $direction;
         }
+
+        $mode = strtolower(trim((string) ($config['stix_mode'] ?? '')));
+        if (in_array($mode, ['ms-array', 'microsoft', 'ms-json'], true)) {
+            $this->stixMode = 'ms-array';
+        }
+        $this->maxAgeDays = max(0, min(3650, (int) ($config['max_age_days'] ?? 0)));
     }
 
     public function tlp(): string
@@ -250,43 +266,53 @@ final class ThreatfoxExport
         return $types[$type] ?? $type;
     }
 
+    /** Escapa un literal de cadena STIX (barra invertida y comilla simple). */
+    private static function stixLiteral(string $value): string
+    {
+        return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
+    }
+
     /** Patrón STIX por tipo (generateSTIXPattern de utils.php). */
     public static function generateSTIXPattern(string $type, string $value): ?string
     {
+        $v = self::stixLiteral($value);
+
         switch ($type) {
             case 'ipv4-addr':
-                return "[ipv4-addr:value = '$value']";
+                return "[ipv4-addr:value = '$v']";
             case 'ipv6-addr':
-                return "[ipv6-addr:value = '$value']";
+                return "[ipv6-addr:value = '$v']";
             case 'domain-name':
-                return "[domain-name:value = '$value']";
+                return "[domain-name:value = '$v']";
             case 'url':
-                return "[url:value = '$value']";
+                return "[url:value = '$v']";
             case 'file':
                 if (self::isValidMD5($value)) {
-                    return "[file:hashes.MD5 = '$value']";
+                    return "[file:hashes.MD5 = '$v']";
                 } elseif (self::isValidSHA1($value)) {
-                    return "[file:hashes.'SHA-1' = '$value']";
+                    return "[file:hashes.'SHA-1' = '$v']";
                 } elseif (self::isValidSHA256($value)) {
-                    return "[file:hashes.'SHA-256' = '$value']";
+                    return "[file:hashes.'SHA-256' = '$v']";
                 } elseif (self::isValidSHA512($value)) {
-                    return "[file:hashes.'SHA-512' = '$value']";
+                    return "[file:hashes.'SHA-512' = '$v']";
                 }
-                return "[file:hashes.MD5 = '$value']"; // Default
+                return "[file:hashes.MD5 = '$v']"; // Default
             case 'file-name':
-                return "[file:name = '$value']";
+                return "[file:name = '$v']";
             case 'email-addr':
-                return "[email-addr:value = '$value']";
+                return "[email-addr:value = '$v']";
             case 'user-account':
-                return "[user-account:value = '$value']";
+                /* user-account no tiene 'value': se usa el login de la cuenta. */
+                return "[user-account:account_login = '$v']";
             case 'windows-registry-key':
-                return "[windows-registry-key:key = '$value']";
+                return "[windows-registry-key:key = '$v']";
             case 'mac-addr':
-                return "[mac-addr:value = '$value']";
+                return "[mac-addr:value = '$v']";
             case 'autonomous-system':
-                return "[autonomous-system:number = '$value']";
+                $asn = (int) preg_replace('/\D+/', '', $value);
+                return $asn > 0 ? '[autonomous-system:number = ' . $asn . ']' : null;
             case 'chrome-extension-id':
-                return "[x-chrome-extension:extension_id = '$value']";
+                return "[x-chrome-extension:extension_id = '$v']";
             default:
                 return null;
         }
@@ -295,25 +321,10 @@ final class ThreatfoxExport
     /** Extrae el tipo de objeto del patrón (extractStixType de utils.php). */
     public static function extractStixType(array $stix): string
     {
-        if (!isset($stix['pattern'])) {
-            return 'unknown';
+        $pattern = (string) ($stix['pattern'] ?? '');
+        if (preg_match('/^\[([a-z0-9-]+):/i', $pattern, $m)) {
+            return strtolower($m[1]);
         }
-        $pattern = $stix['pattern'];
-
-        if (strpos($pattern, 'ipv4-addr') !== false) return 'ipv4-addr';
-        if (strpos($pattern, 'ipv6-addr') !== false) return 'ipv6-addr';
-        if (strpos($pattern, 'domain-name') !== false) return 'domain-name';
-        if (strpos($pattern, 'network-traffic') !== false) return 'network-traffic';
-        if (strpos($pattern, 'url') !== false) return 'url';
-        if (strpos($pattern, 'file:name') !== false) return 'file-name';
-        if (strpos($pattern, 'file') !== false) return 'file';
-        if (strpos($pattern, 'email-addr') !== false) return 'email-addr';
-        if (strpos($pattern, 'user-account') !== false) return 'user-account';
-        if (strpos($pattern, 'windows-registry-key') !== false) return 'windows-registry-key';
-        if (strpos($pattern, 'mac-addr') !== false) return 'mac-addr';
-        if (strpos($pattern, 'autonomous-system') !== false) return 'autonomous-system';
-        if (strpos($pattern, 'x-chrome-extension') !== false) return 'chrome-extension-id';
-
         return 'unknown';
     }
 
@@ -456,17 +467,8 @@ final class ThreatfoxExport
      */
     public function export(array $iocs): array
     {
-        $stixObjects = [];
         $skipped = 0;
-
-        foreach ($iocs as $row) {
-            $ind = $this->indicator(is_array($row) ? self::toExtractorIoc($row) : []);
-            if ($ind === null) {
-                $skipped++;
-                continue;
-            }
-            $stixObjects[] = $ind;
-        }
+        $stixObjects = $this->indicatorObjects($iocs, $skipped);
 
         /* Split: un bundle por tipo de objeto del patrón. */
         $byType = [];
@@ -486,6 +488,135 @@ final class ThreatfoxExport
         ];
     }
 
+    /**
+     * Exporta para el import por fichero de Microsoft Sentinel/Defender:
+     * array plano de indicators válidos (sin bundle ni marking-definition) y
+     * solo con los SCOs que Microsoft admite.
+     *
+     * @return array{objects:array<int,array<string,mixed>>,array:string,skipped:int,byType:array<string,string>}
+     */
+    public function exportMicrosoft(array $iocs): array
+    {
+        $skipped = 0;
+        $objects = [];
+        foreach ($this->indicatorObjects($iocs, $skipped) as $ind) {
+            $ms = $this->toMicrosoftIndicator($ind);
+            if ($ms === null) {
+                $skipped++;
+                continue;
+            }
+            $objects[] = $ms;
+        }
+
+        $grouped = [];
+        foreach ($objects as $ind) {
+            $grouped[self::extractStixType($ind)][] = $ind;
+        }
+        $byType = [];
+        foreach ($grouped as $type => $inds) {
+            $byType[$type] = $this->encodeArray($inds);
+        }
+
+        return [
+            'objects' => $objects,
+            'array'   => $this->encodeArray($objects),
+            'skipped' => $skipped,
+            'byType'  => $byType,
+        ];
+    }
+
+    /**
+     * Convierte una fila en indicator; devuelve también cuántas se descartan.
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    private function indicatorObjects(array $iocs, int &$skipped): array
+    {
+        $objects = [];
+        foreach ($iocs as $row) {
+            $ind = $this->indicator(is_array($row) ? self::toExtractorIoc($row) : []);
+            if ($ind === null) {
+                $skipped++;
+                continue;
+            }
+            $objects[] = $ind;
+        }
+        return $objects;
+    }
+
+    /**
+     * Adapta un indicator al subconjunto soportado por Microsoft: filtra SCOs
+     * no admitidos, convierte ip:port a ipv4/ipv6 y retira propiedades no STIX.
+     */
+    private function toMicrosoftIndicator(array $ind): ?array
+    {
+        $type = self::extractStixType($ind);
+        $pattern = (string) ($ind['pattern'] ?? '');
+
+        /* Microsoft no soporta network-traffic: se conserva la IP. */
+        if ($type === 'network-traffic') {
+            if (!preg_match("/dst_ref\.value\s*=\s*'([^']+)'/", $pattern, $m)) {
+                return null;
+            }
+            $ip = $m[1];
+            $sco = str_contains($ip, ':') ? 'ipv6-addr' : 'ipv4-addr';
+            $ind['pattern'] = '[' . $sco . ":value = '" . self::stixLiteral($ip) . "']";
+            $type = $sco;
+        }
+
+        if (!in_array($type, self::MICROSOFT_PATTERN_TYPES, true)) {
+            return null;
+        }
+
+        /* threat_actor_names no es una propiedad STIX: el actor va en labels. */
+        unset($ind['threat_actor_names']);
+        if ($this->threatActor !== '') {
+            $labels = is_array($ind['labels'] ?? null) ? $ind['labels'] : [];
+            $labels[] = 'threat-actor:' . $this->threatActor;
+            $ind['labels'] = array_values(array_unique($labels));
+        }
+
+        return $ind;
+    }
+
+    /** Array JSON plano de objetos STIX (formato del import de Microsoft). */
+    private function encodeArray(array $objects): string
+    {
+        return (string) json_encode(
+            array_values($objects),
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        );
+    }
+
+    /** Aplica el tope de antigüedad a las filas con first_seen/last_seen. */
+    private function filterByAge(array $rows): array
+    {
+        if ($this->maxAgeDays <= 0) {
+            return $rows;
+        }
+        $cutoff = time() - ($this->maxAgeDays * 86400);
+        $out = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                $out[] = $row;
+                continue;
+            }
+            $date = (string) ($row['last_seen'] ?? '');
+            if ($date === '') {
+                $date = (string) ($row['first_seen'] ?? '');
+            }
+            if ($date === '') {
+                $out[] = $row;
+                continue;
+            }
+            $ts = strtotime($date);
+            if ($ts === false || $ts >= $cutoff) {
+                $out[] = $row;
+            }
+        }
+        return $out;
+    }
+
     /** Bundle STIX 2.1 con la marking-definition del TLP como primer objeto. */
     private function encodeBundle(array $indicators): string
     {
@@ -502,16 +633,15 @@ final class ThreatfoxExport
     {
         $level = $this->tlpLevel;
         $names = ['white' => 'TLP:WHITE', 'green' => 'TLP:GREEN', 'amber' => 'TLP:AMBER', 'red' => 'TLP:RED'];
-        $created = ['white' => '2017-01-20T00:00:00.000Z'];
 
         return [
             'type'                => 'marking-definition',
             'spec_version'        => '2.1',
             'id'                  => self::TLP_MARKINGS[$level] ?? self::TLP_MARKINGS['green'],
-            'created'             => $created[$level] ?? '2021-10-19T00:00:00.000Z',
+            'created'             => '2017-01-20T00:00:00.000Z',
             'definition_type'     => 'tlp',
             'name'                => $names[$level] ?? 'TLP:GREEN',
-            'definition'          => ['tlp' => strtoupper($level)],
+            'definition'          => ['tlp' => strtolower($level)],
         ];
     }
 
@@ -530,6 +660,7 @@ final class ThreatfoxExport
     public function files(array $rows, string $format, bool $split = false): array
     {
         $stamp = gmdate('Ymd_His');
+        $rows = $this->filterByAge($rows);
         $out = ['files' => [], 'count' => 0, 'skipped' => 0];
 
         switch ($format) {
@@ -587,6 +718,27 @@ final class ThreatfoxExport
 
             case 'stix':
             default:
+                if ($this->stixMode === 'ms-array') {
+                    $ms = $this->exportMicrosoft($rows);
+                    $out['skipped'] = $ms['skipped'];
+                    if ($split && count($ms['byType']) > 1) {
+                        foreach ($ms['byType'] as $type => $content) {
+                            $out['files'][] = [
+                                'filename' => 'iocs_stix_' . $type . '_' . $stamp . '.json',
+                                'content'  => $content,
+                                'mime'     => 'application/json; charset=utf-8',
+                            ];
+                        }
+                    } else {
+                        $out['files'][] = [
+                            'filename' => 'iocs_stix_' . $stamp . '.json',
+                            'content'  => $ms['array'],
+                            'mime'     => 'application/json; charset=utf-8',
+                        ];
+                    }
+                    $out['count'] = count($ms['objects']);
+                    break;
+                }
                 $result = $this->export($rows);
                 $out['skipped'] = $result['skipped'];
                 if ($split && count($result['byType']) > 1) {

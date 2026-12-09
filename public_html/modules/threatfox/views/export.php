@@ -88,6 +88,26 @@ $fmt = static fn(int|float $n): string => number_format((float)$n, 0, ',', '.');
     </div>
 
     <div class="input-field">
+        <label for="tf-stix-mode">Formato STIX</label>
+        <select id="tf-stix-mode" name="stix_mode">
+            <option value="ms-array" selected>Microsoft TI (array JSON)</option>
+            <option value="bundle">STIX 2.1 Bundle (TAXII)</option>
+        </select>
+        <span class="helper-text">
+            Microsoft TI importa un array de objetos; TAXII exige el bundle.
+        </span>
+    </div>
+
+    <div class="input-field">
+        <label for="tf-max-age">Antigüedad máxima (días)</label>
+        <input type="number" id="tf-max-age" name="max_age_days" min="1" max="3650" step="1"
+               placeholder="Sin tope">
+        <span class="helper-text">
+            Vacío = exportación completa. Escribe 1, 5, 15… para limitar por fecha del IOC.
+        </span>
+    </div>
+
+    <div class="input-field">
         <label for="tf-source-name">Nombre de la Fuente</label>
         <input type="text" id="tf-source-name" name="source_name" maxlength="80"
                value="<?= e((string)$config['sourceName']) ?>" placeholder="abuse.ch ThreatFox">

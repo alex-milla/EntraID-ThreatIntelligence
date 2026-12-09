@@ -205,6 +205,11 @@
                         <input type="number" id="iocz-cfg-days" min="1" max="3650" value="365" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Antigüedad máxima (días)</span>
+                        <input type="number" id="iocz-cfg-max-age" min="1" max="3650" step="1" placeholder="Sin tope"
+                               class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
+                    </label>
+                    <label class="block">
                         <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Dirección IP (MISP)</span>
                         <select id="iocz-cfg-ipdir" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                             <option value="ip-dst">ip-dst</option>

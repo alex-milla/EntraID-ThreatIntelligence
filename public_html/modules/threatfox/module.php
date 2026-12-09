@@ -246,6 +246,8 @@ class Module_Threatfox extends BaseModule
             'indicatorType' => (string)($input['indicator_type'] ?? 'malicious-activity'),
             'confidence'    => $confidence,
             'ip_direction'  => (string)($input['ip_direction'] ?? 'ip-dst'),
+            'stix_mode'     => (string)($input['stix_mode'] ?? 'ms-array'),
+            'max_age_days'  => max(0, min(3650, (int)($input['max_age_days'] ?? 0))),
         ];
 
         try {

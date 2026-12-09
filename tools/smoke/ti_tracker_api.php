@@ -229,6 +229,12 @@ try {
     $uploadData = safe_json_decode($upload['content'], []);
     check('Fase 3.5: formato ms-upload-stix', ($uploadData['sourcesystem'] ?? '') === 'EntraID-TI-TF'
         && is_array($uploadData['stixobjects'] ?? null));
+    $msImport = TiTrackerFeed::render($tracked['iocs'], 'ms-import-json');
+    $msImportData = json_decode($msImport['content'], true);
+    check('Fase 3.5: ms-import-json es array plano de indicators',
+        is_array($msImportData) && array_is_list($msImportData)
+        && ($msImportData[0]['type'] ?? '') === 'indicator'
+        && !isset($msImportData[0]['threat_actor_names']));
     check('Fase 3.5: STIX estricto (sin propiedades propietarias)',
         !isset($taxiiA[0]['threat_actor_names'])
             && str_ends_with((string)($taxiiA[0]['created'] ?? ''), '.000Z')

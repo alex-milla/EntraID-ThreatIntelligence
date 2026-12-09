@@ -290,6 +290,38 @@ foreach ($split['files'] as $file) {
 }
 check('STIX split: cada fichero es un bundle válido', $allSplitValid);
 
+/* --- Formato Microsoft: array plano y SCOs soportados --- */
+$msRows = [
+    ['ioc' => 'evil.example.com', 'ioc_type' => 'domain', 'malware_printable' => 'Test',
+     'confidence_level' => 50, 'first_seen' => gmdate('Y-m-d H:i:s') . ' UTC', 'tags' => 'c2', 'reference' => ''],
+    ['ioc' => '185.10.10.10:8443', 'ioc_type' => 'ip:port', 'malware_printable' => 'Test',
+     'confidence_level' => 75, 'first_seen' => gmdate('Y-m-d H:i:s') . ' UTC', 'tags' => '', 'reference' => ''],
+];
+$msExporter = new ThreatfoxExport('green', 90, ['stix_mode' => 'ms-array', 'threatActor' => 'APT28']);
+$msExport = $msExporter->files($msRows, 'stix', false);
+$msObjects = json_decode($msExport['files'][0]['content'], true);
+check('MS: array plano', is_array($msObjects) && array_is_list($msObjects));
+check('MS: sin bundle ni marking-definition', count(array_filter((array)$msObjects,
+    static fn($o) => in_array(($o['type'] ?? ''), ['bundle', 'marking-definition'], true))) === 0);
+check('MS: ip:port convertido a ipv4-addr', in_array(
+    "[ipv4-addr:value = '185.10.10.10']",
+    array_column((array)$msObjects, 'pattern'), true));
+check('MS: actor en labels, sin threat_actor_names', !isset($msObjects[0]['threat_actor_names'])
+    && in_array('threat-actor:APT28', (array)($msObjects[0]['labels'] ?? []), true));
+
+/* --- Tope de antigüedad manual --- */
+$ageRows = [
+    ['ioc' => 'old.example.com', 'ioc_type' => 'domain', 'last_seen' => '2020-01-01 00:00:00 UTC'],
+    ['ioc' => 'new.example.com', 'ioc_type' => 'domain', 'last_seen' => gmdate('Y-m-d H:i:s') . ' UTC'],
+];
+$aged = (new ThreatfoxExport('green', 90, ['max_age_days' => 5]))->files($ageRows, 'stix', false);
+$agedBundle = json_decode($aged['files'][0]['content'], true);
+$agedValues = array_map(static fn($o) => (string)($o['pattern'] ?? ''), array_values(array_filter(
+    (array)($agedBundle['objects'] ?? []), static fn($o) => ($o['type'] ?? '') === 'indicator'
+)));
+check('Tope: solo exporta los recientes', count($agedValues) === 1
+    && str_contains($agedValues[0], 'new.example.com'));
+
 $misp = $exporter->files($sampleRows, 'misp', false);
 $event = json_decode($misp['files'][0]['content'], true);
 check('MISP: un evento en modo combinado', count($misp['files']) === 1);

@@ -399,6 +399,7 @@
             confidence: parseInt(($('iocz-cfg-confidence') || {}).value || '75', 10),
             tlp: ($('iocz-cfg-tlp') || {}).value || 'green',
             valid_days: parseInt(($('iocz-cfg-days') || {}).value || '365', 10),
+            max_age_days: parseInt(($('iocz-cfg-max-age') || {}).value || '0', 10),
             ip_direction: ($('iocz-cfg-ipdir') || {}).value || 'ip-dst',
             info: (($('iocz-cfg-source') || {}).value || 'EntraID TI') + ' - IOC Export'
         };

@@ -23,6 +23,7 @@ final class TiTrackerStore
     /** Formatos de exportación soportados por la herramienta. */
     public const FORMATS = [
         'stix' => 'STIX 2.1',
+        'ms-import-json' => 'Microsoft TI (array JSON)',
         'misp' => 'MISP',
         'txt'  => 'TXT',
     ];

@@ -15,7 +15,7 @@ declare(strict_types=1);
 
 final class TiTrackerFeed
 {
-    public const FORMATS = ['stix', 'misp', 'json', 'txt', 'csv', 'ms-sentinel', 'ms-upload-stix'];
+    public const FORMATS = ['stix', 'ms-import-json', 'misp', 'json', 'txt', 'csv', 'ms-sentinel', 'ms-upload-stix'];
     public const SCOPES  = ['tracked', 'last', 'new'];
     public const TYPES   = ['all', 'ip', 'domain', 'url', 'hash', 'email'];
 
@@ -550,6 +550,11 @@ final class TiTrackerFeed
             throw new InvalidArgumentException('Formato no soportado.');
         }
 
+        $maxAge = max(0, min(3650, (int)($config['max_age_days'] ?? 0)));
+        if ($maxAge > 0) {
+            $iocs = Module_Export::filterIocsByAge($iocs, $maxAge);
+        }
+
         $exporter = new Module_Export();
         $date = date('Y-m-d');
         $stixConfig = [
@@ -641,6 +646,16 @@ final class TiTrackerFeed
                     'content'  => json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}',
                     'mime'     => 'application/json',
                     'filename' => 'ti_tf_ms_upload_stix_' . $date . '.json',
+                ];
+            })(),
+            'ms-import-json' => (static function () use ($exporter, $iocs, $stixConfig, $date): array {
+                /* Import por fichero: array plano de objetos STIX soportados. */
+                $stixConfig['microsoft_array'] = true;
+                $items = array_values($exporter->buildStixIndicators($iocs, $stixConfig));
+                return [
+                    'content'  => json_encode($items, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?: '[]',
+                    'mime'     => 'application/json',
+                    'filename' => 'ti_tf_ms_import_json_' . $date . '.json',
                 ];
             })(),
             default => [

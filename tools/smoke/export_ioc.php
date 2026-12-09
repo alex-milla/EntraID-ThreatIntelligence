@@ -71,6 +71,33 @@ $merged = $exporter->buildStixResult($iocs, []);
 check('STIX: merged, un bundle', ($merged['format'] ?? '') === 'merged'
     && str_contains((string)($merged['content'] ?? ''), '"type": "bundle"'));
 
+/* --- Formato Microsoft (array plano) y conformidad de patrones --- */
+$ms = $exporter->buildStixResult($iocs, ['microsoft_array' => true, 'threat_actor' => 'APT28']);
+$msData = json_decode((string)($ms['content'] ?? ''), true);
+check('MS: array plano', is_array($msData) && array_is_list($msData));
+check('MS: solo indicators', count(array_filter((array)$msData, static fn($o) => ($o['type'] ?? '') === 'indicator')) === count((array)$msData));
+check('MS: sin threat_actor_names (actor en labels)', !isset($msData[0]['threat_actor_names'])
+    && in_array('threat-actor:APT28', (array)($msData[0]['labels'] ?? []), true));
+$msUnsupported = $exporter->buildStixResult(
+    [['type' => 'mac-addr', 'value' => 'aa:bb:cc:dd:ee:ff'], ['type' => 'domain-name', 'value' => 'ok.example.net']],
+    ['microsoft_array' => true]
+);
+$msUnsupportedData = json_decode((string)($msUnsupported['content'] ?? ''), true);
+check('MS: descarta SCOs no soportados', count((array)$msUnsupportedData) === 1
+    && str_contains((string)($msUnsupportedData[0]['pattern'] ?? ''), 'domain-name'));
+
+check('STIX: user-account usa account_login', str_contains((string)$exporter->generateStixPattern('user-account', 'DOMAIN\\user'), 'user-account:account_login'));
+check('STIX: ASN numérico sin comillas', $exporter->generateStixPattern('autonomous-system', 'AS123') === '[autonomous-system:number = 123]');
+check('STIX: escapa comilla simple', str_contains((string)$exporter->generateStixPattern('url', "http://x/?q='a'"), "\\'a\\'"));
+
+$aged = Module_Export::filterIocsByAge([
+    ['value' => 'old', 'last_seen' => gmdate('Y-m-d H:i:s', time() - 10 * 86400)],
+    ['value' => 'new', 'last_seen' => gmdate('Y-m-d H:i:s')],
+    ['value' => 'nodate'],
+], 5);
+check('Tope: descarta antiguos y conserva recientes/sin fecha',
+    array_column($aged, 'value') === ['new', 'nodate']);
+
 // --- MISP ---
 $misp = $exporter->buildMispEvent($iocs, [
     'tlp' => 'red', 'ip_direction' => 'both',

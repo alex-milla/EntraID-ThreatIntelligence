@@ -102,19 +102,28 @@ class Module_Export extends BaseModule
      */
     public function generateStixPattern(string $type, string $value): ?string
     {
+        $v = $this->stixLiteral($value);
+
         return match ($type) {
-            'ipv4-addr'             => "[ipv4-addr:value = '$value']",
-            'ipv6-addr'             => "[ipv6-addr:value = '$value']",
-            'domain-name'           => "[domain-name:value = '$value']",
-            'url'                   => "[url:value = '$value']",
-            'email-addr'            => "[email-addr:value = '$value']",
-            'user-account'          => "[user-account:value = '$value']",
-            'windows-registry-key'  => "[windows-registry-key:key = '$value']",
-            'mac-addr'              => "[mac-addr:value = '$value']",
-            'autonomous-system'     => "[autonomous-system:number = '" . str_replace('AS', '', $value) . "']",
+            'ipv4-addr'             => "[ipv4-addr:value = '$v']",
+            'ipv6-addr'             => "[ipv6-addr:value = '$v']",
+            'domain-name'           => "[domain-name:value = '$v']",
+            'url'                   => "[url:value = '$v']",
+            'email-addr'            => "[email-addr:value = '$v']",
+            'user-account'          => "[user-account:account_login = '$v']",
+            'windows-registry-key'  => "[windows-registry-key:key = '$v']",
+            'mac-addr'              => "[mac-addr:value = '$v']",
+            'autonomous-system'     => (($asn = (int)preg_replace('/\D+/', '', $value)) > 0
+                ? '[autonomous-system:number = ' . $asn . ']' : null),
             'file'                  => $this->fileHashPattern($value),
             default                 => null,
         };
+    }
+
+    /** Escapa un literal de cadena STIX (barra invertida y comilla simple). */
+    private function stixLiteral(string $value): string
+    {
+        return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
     }
 
     /**
@@ -285,6 +294,11 @@ class Module_Export extends BaseModule
         $useIocTime = !empty($config['use_ioc_timestamps']);
         $strict = !empty($config['strict_stix']);
         $is20 = (string)($config['stix_version'] ?? '2.1') === '2.0';
+        $microsoft = !empty($config['microsoft_array']);
+        $maxAge = max(0, min(3650, (int)($config['max_age_days'] ?? 0)));
+        if ($maxAge > 0) {
+            $iocs = self::filterIocsByAge($iocs, $maxAge);
+        }
         $nowTs = time();
         $validUntilTs = $nowTs + ($validDays * 86400);
 
@@ -293,6 +307,7 @@ class Module_Export extends BaseModule
             if ($ioc['type'] === '' || $ioc['value'] === '') { continue; }
             $pattern = $this->generateStixPattern($ioc['type'], $ioc['value']);
             if (!$pattern) { continue; }
+            if ($microsoft && !$this->microsoftPatternSupported($pattern)) { continue; }
 
             $stampTs = $nowTs;
             if ($useIocTime && trim((string)($ioc['fetched_at'] ?? '')) !== '') {
@@ -303,7 +318,7 @@ class Module_Export extends BaseModule
             }
 
             $outLabels = $labels;
-            if ($actor !== '' && $strict) {
+            if ($actor !== '' && ($strict || $microsoft)) {
                 $outLabels[] = 'threat-actor:' . $actor;
             }
             if ($is20) {
@@ -338,13 +353,62 @@ class Module_Export extends BaseModule
             if ($is20) {
                 unset($indicator['spec_version'], $indicator['pattern_version'], $indicator['indicator_types']);
             }
-            if ($actor !== '' && !$strict) {
+            if ($actor !== '' && !$strict && !$microsoft) {
                 $indicator['threat_actor_names'] = [$actor];
             }
 
             $indicators[] = $indicator;
         }
         return $indicators;
+    }
+
+    /** ¿El SCO del patrón está entre los que Microsoft admite? */
+    private function microsoftPatternSupported(string $pattern): bool
+    {
+        if (!preg_match('/^\[([a-z0-9-]+):/i', $pattern, $m)) {
+            return false;
+        }
+        return in_array(
+            strtolower($m[1]),
+            ['file', 'ipv4-addr', 'ipv6-addr', 'domain-name', 'url',
+             'user-account', 'email-addr', 'windows-registry-key'],
+            true
+        );
+    }
+
+    /**
+     * Filtra IOCs por antigüedad usando la fecha más reciente disponible.
+     * Las filas sin fecha se conservan (no hay evidencia de que sean viejas).
+     */
+    public static function filterIocsByAge(array $iocs, int $days): array
+    {
+        if ($days <= 0) {
+            return $iocs;
+        }
+        $cutoff = time() - (min($days, 3650) * 86400);
+        $out = [];
+        foreach ($iocs as $ioc) {
+            if (!is_array($ioc)) {
+                $out[] = $ioc;
+                continue;
+            }
+            $date = '';
+            foreach (['last_seen', 'first_seen', 'fetched_at', 'published_at', 'created_at'] as $key) {
+                if (!empty($ioc[$key])) {
+                    $date = (string)$ioc[$key];
+                    break;
+                }
+            }
+            if ($date === '') {
+                $out[] = $ioc;
+                continue;
+            }
+            $ts = strtotime($date);
+            if ($ts === false || $ts >= $cutoff) {
+                $out[] = $ioc;
+            }
+        }
+        return $out;
     }
 
     public function buildStixBundle(array $indicators): array
@@ -355,6 +419,13 @@ class Module_Export extends BaseModule
     public function buildStixResult(array $iocs, array $config = []): array
     {
         $indicators = $this->buildStixIndicators($iocs, $config);
+        $microsoft = !empty($config['microsoft_array']);
+        $encode = function (array $objects) use ($microsoft): string {
+            return (string)json_encode(
+                $microsoft ? array_values($objects) : $this->buildStixBundle($objects),
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+            );
+        };
         if (($config['format'] ?? 'merged') === 'split') {
             $byType = [];
             foreach ($indicators as $ind) {
@@ -364,7 +435,7 @@ class Module_Export extends BaseModule
             $files = [];
             foreach ($byType as $type => $inds) {
                 $files[$type] = [
-                    'content'  => json_encode($this->buildStixBundle($inds), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+                    'content'  => $encode($inds),
                     'filename' => 'iocs_stix_' . $type . '_' . date('Y-m-d') . '.json',
                     'mime'     => 'application/json',
                 ];
@@ -374,7 +445,7 @@ class Module_Export extends BaseModule
         return [
             'success'  => true,
             'format'   => 'merged',
-            'content'  => json_encode($this->buildStixBundle($indicators), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+            'content'  => $encode($indicators),
             'filename' => 'iocs_stix_' . date('Y-m-d') . '.json',
             'mime'     => 'application/json',
             'count'    => count($indicators),
@@ -470,6 +541,15 @@ class Module_Export extends BaseModule
      */
     private function getIocsForExport(int $tenantId, array $filters): array
     {
+        /* Tope de antigüedad: se traduce al filtro 'from' ya existente. */
+        $capDays = max(0, min(3650, (int)($filters['max_age_days'] ?? 0)));
+        if ($capDays > 0) {
+            $capDate = gmdate('Y-m-d', time() - $capDays * 86400);
+            if (empty($filters['from']) || (string)$filters['from'] < $capDate) {
+                $filters['from'] = $capDate;
+            }
+        }
+
         /* Unit42: IOCs públicos, sin tenant; el exportador ya entiende sus tipos. */
         if (($filters['source'] ?? '') === 'u42') {
             $where = ['1=1'];
@@ -607,9 +687,10 @@ class Module_Export extends BaseModule
         $filters = [
             'source'     => (string)($_GET['source'] ?? ''),
             'article_id' => (int)($_GET['article_id'] ?? 0),
+            'max_age_days' => max(0, min(3650, (int)($_GET['max_age_days'] ?? 0))),
         ];
         $tenantId = (int)($_GET['tenant'] ?? 0);
-        $config = ['format' => 'merged', 'source' => 'Unit42'];
+        $config = ['format' => 'merged', 'source' => 'Unit42', 'microsoft_array' => true];
 
         try {
             $result = match ($format) {
@@ -1025,8 +1106,19 @@ class Module_Export extends BaseModule
             return;
         }
 
+        /* Tope de antigüedad manual: se aplica a todos los formatos. */
+        $maxAge = max(0, min(3650, (int)($config['max_age_days'] ?? 0)));
+        if ($maxAge > 0) {
+            $iocs = self::filterIocsByAge($iocs, $maxAge);
+        }
+
         switch ($format) {
             case 'stix':
+                /* Las descargas de fichero van al import de Microsoft: array de
+                   objetos STIX (sin bundle). TAXII usa su propio endpoint. */
+                if (!array_key_exists('microsoft_array', $config)) {
+                    $config['microsoft_array'] = true;
+                }
                 $result = $this->buildStixResult($iocs, $config);
                 break;
             case 'misp':
