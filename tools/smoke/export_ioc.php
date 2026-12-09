@@ -189,6 +189,8 @@ check('Endpoint: responde con titulos de origen', str_contains((string)@file_get
 $partial = (string)@file_get_contents(dirname(__DIR__, 2) . '/public_html/views/partials/ioc_extractor.php');
 check('Vista: pasos clicables y origen', str_contains($partial, 'IOCExtractor.goto(')
     && str_contains($partial, 'id="iocz-origin"'));
+check('Vista: etiquetas del paso 4 en naranja de marca',
+    substr_count($partial, 'tracking-wide text-brand-500') === 10);
 
 // --- Origen Seguimiento TI TF en el asistente (v0.4.28.21) ------------------
 $exportModule = (string)@file_get_contents(dirname(__DIR__, 2) . '/public_html/modules/export/module.php');

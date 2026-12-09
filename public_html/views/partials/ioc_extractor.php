@@ -158,26 +158,26 @@
             <section id="iocz-step-4" class="hidden">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Formato de salida</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Formato de salida</span>
                         <select id="iocz-cfg-format" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                             <option value="split">Separado por tipo (recomendado)</option>
                             <option value="merged">Archivo único combinado</option>
                         </select>
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Nombre de la fuente</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Nombre de la fuente</span>
                         <input type="text" id="iocz-cfg-source" value="EntraID TI" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Actor de amenaza</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Actor de amenaza</span>
                         <input type="text" id="iocz-cfg-actor" placeholder="Ej: APT28" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Etiquetas (separadas por coma)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Etiquetas (separadas por coma)</span>
                         <input type="text" id="iocz-cfg-tags" placeholder="c2, ransomware" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Tipo de indicador (STIX)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Tipo de indicador (STIX)</span>
                         <select id="iocz-cfg-indicator" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                             <option value="malicious-activity">malicious-activity</option>
                             <option value="anomalous-activity">anomalous-activity</option>
@@ -188,11 +188,11 @@
                         </select>
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Confianza (0-100)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Confianza (0-100)</span>
                         <input type="number" id="iocz-cfg-confidence" min="0" max="100" value="75" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">TLP</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">TLP</span>
                         <select id="iocz-cfg-tlp" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                             <option value="white">TLP:WHITE</option>
                             <option value="green" selected>TLP:GREEN</option>
@@ -201,16 +201,16 @@
                         </select>
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Validez (días)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Validez (días)</span>
                         <input type="number" id="iocz-cfg-days" min="1" max="3650" value="365" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Antigüedad máxima (días)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Antigüedad máxima (días)</span>
                         <input type="number" id="iocz-cfg-max-age" min="1" max="3650" step="1" placeholder="Sin tope"
                                class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                     </label>
                     <label class="block">
-                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-ink-soft mb-1">Dirección IP (MISP)</span>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wide text-brand-500 mb-1">Dirección IP (MISP)</span>
                         <select id="iocz-cfg-ipdir" class="w-full px-2 py-1.5 rounded-lg border border-line-strong bg-input text-ink text-xs">
                             <option value="ip-dst">ip-dst</option>
                             <option value="ip-src">ip-src</option>
