@@ -100,6 +100,8 @@ require_once INCLUDES_PATH . '/encryption.php';
 require_once INCLUDES_PATH . '/csrf.php';
 require_once INCLUDES_PATH . '/session.php';
 require_once INCLUDES_PATH . '/auth.php';
+require_once INCLUDES_PATH . '/mfa.php';
+require_once INCLUDES_PATH . '/trusted_device.php';
 require_once INCLUDES_PATH . '/router.php';
 require_once INCLUDES_PATH . '/graph_client.php';
 require_once INCLUDES_PATH . '/tenant_manager.php';

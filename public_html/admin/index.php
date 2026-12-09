@@ -52,7 +52,7 @@ function getAdminPath(): string
 class AdminController
 {
     /**
-     * Página de login (pública).
+     * Página de login (pública). Dos pasos: contraseña → código MFA.
      */
     public static function login(): void
     {
@@ -60,40 +60,121 @@ class AdminController
             redirect(base_url('admin'));
         }
 
+        // Cancelar un reto MFA pendiente.
+        if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['cancel'])) {
+            unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+            redirect(base_url('admin/login'));
+        }
+
         $error = flash('error');
+        $ip = Auth::clientIp();
+        $ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Csrf::validateOrFail();
-            $username = $_POST['username'] ?? '';
-            $password = $_POST['password'] ?? '';
+            $action = (string)($_POST['action'] ?? '');
 
-            if (empty($username) || empty($password)) {
-                Auth::recordLogin((string)$username, null, false, 'empty');
+            if ($action === 'verify_mfa') {
+                // ---------- PASO 2: código MFA ----------
+                $pendingId = (int)($_SESSION['mfa_pending_user_id'] ?? 0);
+                $attempts = (int)($_SESSION['mfa_attempts'] ?? 0) + 1;
+                $_SESSION['mfa_attempts'] = $attempts;
+
+                $user = $pendingId > 0
+                    ? Database::fetchOne("SELECT * FROM users WHERE id = ? LIMIT 1", [$pendingId])
+                    : false;
+
+                if (Auth::isRateLimited($ip)) {
+                    unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+                    flash('error', 'Demasiados intentos. Espera 15 minutos y vuelve a entrar con tu contraseña.');
+                } elseif ($attempts > 5) {
+                    unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+                    flash('error', 'Demasiados códigos. Vuelve a entrar con tu contraseña.');
+                } elseif (!$user || !Mfa::isEnabled((int)$user['id'])) {
+                    unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+                    flash('error', 'Vuelve a entrar con tu contraseña.');
+                } else {
+                    $userId = (int)$user['id'];
+                    $code = trim((string)($_POST['code'] ?? ''));
+                    $step = Mfa::verifyTotp(Mfa::secretFor($userId), $code, Mfa::lastStepFor($userId));
+                    $usedRecovery = false;
+                    if ($step !== null) {
+                        Mfa::recordStep($userId, $step);
+                    } elseif (Mfa::consumeRecoveryCode($userId, $code)) {
+                        $usedRecovery = true;
+                    }
+
+                    if ($step !== null || $usedRecovery) {
+                        $remember = !empty($_POST['remember_device']) || !empty($_SESSION['mfa_remember_device']);
+                        unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+                        Auth::completeLogin($user, $usedRecovery ? 'mfa_recovery' : 'mfa');
+                        if ($remember) {
+                            TrustedDevice::setCookie(TrustedDevice::create($userId, $ip, $ua));
+                        }
+                        Auth::afterLogin($user);
+                    }
+
+                    Auth::recordLogin((string)$user['username'], $userId, false, 'mfa_fail');
+                    flash('error', 'Código no válido. Inténtalo de nuevo o usa un código de recuperación.');
+                }
+                redirect(base_url('admin/login'));
+            }
+
+            // ---------- PASO 1: usuario + contraseña ----------
+            $username = trim((string)($_POST['username'] ?? ''));
+            $password = (string)($_POST['password'] ?? '');
+
+            if ($username === '' || $password === '') {
+                Auth::recordLogin($username, null, false, 'empty');
                 flash('error', 'Todos los campos son obligatorios');
                 set_old_input(['username' => $username]);
                 redirect(base_url('admin/login'));
             }
 
-            if (Auth::attempt($username, $password)) {
-                clear_old_input();
-                $user = Auth::user();
-                if (!empty($user['must_change_password'])) {
-                    flash('warning', 'Debes cambiar tu contraseña antes de continuar.');
-                    redirect(base_url('admin/change-password'));
-                }
-                redirect(base_url('admin'));
+            if (Auth::isRateLimited($ip)) {
+                flash('error', 'Demasiados intentos fallidos. Espera 15 minutos.');
+                set_old_input(['username' => $username]);
+                redirect(base_url('admin/login'));
             }
 
-            flash('error', 'Credenciales inválidas');
-            set_old_input(['username' => $username]);
-            redirect(base_url('admin/login'));
+            $user = Auth::authenticate($username, $password);
+            if ($user === null) {
+                flash('error', 'Credenciales inválidas');
+                set_old_input(['username' => $username]);
+                redirect(base_url('admin/login'));
+            }
+
+            // Un equipo de confianza ya prueba el segundo factor.
+            $deviceSkipped = false;
+            $deviceToken = (string)($_COOKIE[TrustedDevice::COOKIE] ?? '');
+            if ($deviceToken !== '') {
+                $device = TrustedDevice::verify($deviceToken);
+                if ($device !== null && (int)$device['user_id'] === (int)$user['id']) {
+                    TrustedDevice::setCookie(TrustedDevice::rotate((int)$device['id'], $ip, $ua));
+                    $deviceSkipped = true;
+                } elseif ($device === null) {
+                    TrustedDevice::clearCookie();
+                }
+            }
+
+            if (!empty($user['mfa_enabled']) && !$deviceSkipped) {
+                $_SESSION['mfa_pending_user_id'] = (int)$user['id'];
+                $_SESSION['mfa_attempts'] = 0;
+                $_SESSION['mfa_remember_device'] = !empty($_POST['remember_device']) ? 1 : 0;
+                log_activity('auth.mfa_challenge', ['username' => $user['username']], (int)$user['id']);
+                redirect(base_url('admin/login'));
+            }
+
+            Auth::completeLogin($user, $deviceSkipped ? 'trusted_device' : 'password');
+            Auth::afterLogin($user);
         }
 
         // Vista de login (pantalla completa, sin layout)
         $data = [
-            'error'    => $error,
-            'old'      => old_input(),
-            'webauthn' => WebAuthn::enabled(),
+            'error'      => $error,
+            'old'        => old_input(),
+            'webauthn'   => WebAuthn::enabled(),
+            'mfaPending' => (int)($_SESSION['mfa_pending_user_id'] ?? 0) > 0,
         ];
         extract($data);
         require VIEWS_PATH . '/admin/login.php';
@@ -140,6 +221,170 @@ class AdminController
     {
         $body = json_decode((string)file_get_contents('php://input'), true);
         json_response(WebAuthn::finishAuthentication(is_array($body) ? $body : []));
+    }
+
+    /**
+     * Alta de MFA (TOTP): secreto en sesión, QR, confirmación y códigos de
+     * recuperación que se muestran una sola vez.
+     */
+    public static function mfaSetup(): void
+    {
+        Auth::require();
+        $userId = (int)Auth::id();
+        $user = Database::fetchOne("SELECT * FROM users WHERE id = ? LIMIT 1", [$userId]);
+        if (!$user) {
+            flash('error', 'Usuario no encontrado');
+            redirect(base_url('admin'));
+        }
+
+        $enabled = Mfa::isEnabled($userId);
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            Csrf::validateOrFail();
+
+            if (isset($_POST['new_secret'])) {
+                unset($_SESSION['mfa_setup_secret']);
+                redirect(base_url('admin/mfa-setup'));
+            }
+
+            if ($enabled) {
+                flash('error', 'Desactiva primero la verificación en dos pasos desde Seguridad.');
+                redirect(base_url('admin/security'));
+            }
+
+            $secret = (string)($_SESSION['mfa_setup_secret'] ?? '');
+            $code = trim((string)($_POST['code'] ?? ''));
+            $step = $secret !== '' ? Mfa::verifyTotp($secret, $code) : null;
+
+            if ($step === null) {
+                flash('error', 'Ese código no es válido. Comprueba el reloj del móvil e inténtalo de nuevo.');
+                redirect(base_url('admin/mfa-setup'));
+            }
+            if (!Mfa::enable($userId, $secret, $step)) {
+                flash('error', 'No se pudo cifrar el secreto en este servidor; MFA no se ha activado.');
+                redirect(base_url('admin/mfa-setup'));
+            }
+
+            $codes = Mfa::generateRecoveryCodes();
+            Mfa::storeRecoveryCodes($userId, $codes);
+            unset($_SESSION['mfa_setup_secret']);
+            $_SESSION['mfa_recovery_codes_once'] = $codes;
+            log_activity('auth.mfa_enabled', [], $userId);
+            flash('success', 'Verificación en dos pasos activada.');
+            redirect(base_url('admin/mfa-setup'));
+        }
+
+        $secret = (string)($_SESSION['mfa_setup_secret'] ?? '');
+        if ($secret === '') {
+            $secret = Mfa::generateSecret();
+            $_SESSION['mfa_setup_secret'] = $secret;
+        }
+        $otpauth = Mfa::otpauthUri($secret, (string)$user['username']);
+        $secretGroups = trim((string)chunk_split($secret, 4, ' '));
+        $recoveryCodes = $_SESSION['mfa_recovery_codes_once'] ?? null;
+        unset($_SESSION['mfa_recovery_codes_once']);
+        $error = flash('error');
+        $success = flash('success');
+
+        require VIEWS_PATH . '/layout/header.php';
+        require VIEWS_PATH . '/layout/sidebar.php';
+        require VIEWS_PATH . '/admin/mfa_setup.php';
+        require VIEWS_PATH . '/layout/footer.php';
+    }
+
+    /** Regenera los códigos de recuperación (contraseña + código válido). */
+    public static function mfaRecoveryRegenerate(): void
+    {
+        Auth::require();
+        Csrf::validateOrFail();
+
+        $userId = (int)Auth::id();
+        $step = self::verifyPasswordAndCode(
+            $userId,
+            (string)($_POST['password'] ?? ''),
+            trim((string)($_POST['code'] ?? ''))
+        );
+
+        if ($step === null) {
+            flash('error', 'Contraseña o código incorrectos.');
+        } else {
+            Mfa::recordStep($userId, $step);
+            $codes = Mfa::generateRecoveryCodes();
+            Mfa::storeRecoveryCodes($userId, $codes);
+            $_SESSION['mfa_recovery_codes_once'] = $codes;
+            log_activity('auth.mfa_recovery_regenerated', [], $userId);
+            flash('success', 'Códigos de recuperación regenerados. Los anteriores ya no valen.');
+        }
+        redirect(base_url('admin/security'));
+    }
+
+    /** Desactiva MFA (contraseña + código válido) y revoca equipos de confianza. */
+    public static function mfaDisable(): void
+    {
+        Auth::require();
+        Csrf::validateOrFail();
+
+        $userId = (int)Auth::id();
+        $step = self::verifyPasswordAndCode(
+            $userId,
+            (string)($_POST['password'] ?? ''),
+            trim((string)($_POST['code'] ?? ''))
+        );
+
+        if ($step === null) {
+            flash('error', 'Contraseña o código incorrectos.');
+        } else {
+            Mfa::recordStep($userId, $step);
+            Mfa::disable($userId);
+            TrustedDevice::revokeAll($userId);
+            TrustedDevice::clearCookie();
+            log_activity('auth.mfa_disabled', [], $userId);
+            flash('success', 'Verificación en dos pasos desactivada.');
+        }
+        redirect(base_url('admin/security'));
+    }
+
+    /** Revoca un equipo de confianza o todos los del usuario actual. */
+    public static function trustedDeviceRevoke(): void
+    {
+        Auth::require();
+        Csrf::validateOrFail();
+
+        $userId = (int)Auth::id();
+        if (!empty($_POST['all'])) {
+            TrustedDevice::revokeAll($userId);
+            flash('success', 'Todos los equipos de confianza revocados.');
+        } else {
+            $id = (int)($_POST['id'] ?? 0);
+            if ($id > 0) {
+                TrustedDevice::revoke($id, $userId);
+                flash('success', 'Equipo de confianza revocado.');
+            }
+        }
+
+        // Si el equipo de esta cookie ya no vale, se borra también.
+        $token = (string)($_COOKIE[TrustedDevice::COOKIE] ?? '');
+        if ($token !== '' && TrustedDevice::verify($token) === null) {
+            TrustedDevice::clearCookie();
+        }
+        redirect(base_url('admin/security'));
+    }
+
+    /** Valida contraseña + código TOTP del usuario; devuelve el paso o null. */
+    private static function verifyPasswordAndCode(int $userId, string $password, string $code): ?int
+    {
+        if (!Mfa::isEnabled($userId)) {
+            return null;
+        }
+        $user = Database::fetchOne("SELECT password_hash FROM users WHERE id = ? LIMIT 1", [$userId]);
+        if (!$user) {
+            return null;
+        }
+        $step = Mfa::verifyTotp(Mfa::secretFor($userId), $code, Mfa::lastStepFor($userId));
+        if ($step === null || !Encryption::verifyPassword($password, (string)$user['password_hash'])) {
+            return null;
+        }
+        return $step;
     }
 
     /**
@@ -1333,6 +1578,13 @@ class AdminController
         $webauthnEnabled = WebAuthn::enabled();
         $webauthnCredentials = $webauthnEnabled ? WebAuthn::forUser((int)Auth::id()) : [];
 
+        // v0.4.29.14: estado MFA y equipos de confianza del usuario actual.
+        $mfaEnabled = Mfa::isEnabled((int)Auth::id());
+        $mfaRecoveryRemaining = Mfa::recoveryCodesRemaining((int)Auth::id());
+        $trustedDevices = TrustedDevice::listForUser((int)Auth::id());
+        $mfaRecoveryCodes = $_SESSION['mfa_recovery_codes_once'] ?? null;
+        unset($_SESSION['mfa_recovery_codes_once']);
+
         require VIEWS_PATH . '/layout/header.php';
         require VIEWS_PATH . '/layout/sidebar.php';
         require VIEWS_PATH . '/admin/security.php';
@@ -1838,11 +2090,16 @@ $adminRoutes = [
         'logs/download'    => 'logsDownload',
         'updates'          => 'updates',
         'change-password'  => 'changePassword',
+        'mfa-setup'        => 'mfaSetup',
         'webauthn/register-options' => 'webauthnRegisterOptions',
         'webauthn/auth-options'     => 'webauthnAuthOptions',
     ],
     'POST' => [
         'login'            => 'login',
+        'mfa-setup'        => 'mfaSetup',
+        'mfa/recovery-regenerate' => 'mfaRecoveryRegenerate',
+        'mfa/disable'      => 'mfaDisable',
+        'trusted-device/revoke' => 'trustedDeviceRevoke',
         'tenant/edit'      => 'tenantEdit',
         'tenant/delete'    => 'tenantDelete',
         'tenant/toggle'    => 'tenantToggle',

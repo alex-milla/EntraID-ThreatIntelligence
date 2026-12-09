@@ -42,6 +42,114 @@ $nSuspects = count($suspects ?? []);
     </p>
 </div>
 
+<?php if (!empty($mfaRecoveryCodes)): ?>
+<div class="card p-4 mb-6 border border-warning">
+    <h3 class="text-sm font-semibold">Nuevos códigos de recuperación (se muestran una sola vez)</h3>
+    <p class="text-xs text-ink-muted mt-1">Guárdalos en un lugar seguro. Cada código sirve una vez.</p>
+    <ul class="grid grid-cols-2 gap-2 my-3 font-mono text-sm">
+        <?php foreach ($mfaRecoveryCodes as $code): ?>
+            <li class="px-3 py-2 rounded-lg bg-muted text-center tracking-wider"><?= e((string)$code) ?></li>
+        <?php endforeach; ?>
+    </ul>
+</div>
+<?php endif; ?>
+
+<div class="card p-4 mb-6" id="mfa-card">
+    <div class="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+            <h3 class="text-sm font-semibold">Verificación en dos pasos (MFA)</h3>
+            <p class="text-xs text-ink-muted mt-1">
+                <?php if (!empty($mfaEnabled)): ?>
+                    Activada con aplicación de autenticación ·
+                    <?= (int)($mfaRecoveryRemaining ?? 0) ?> código<?= (int)($mfaRecoveryRemaining ?? 0) === 1 ? '' : 's' ?> de recuperación sin usar.
+                <?php else: ?>
+                    Desactivada. Añade un segundo factor con tu app de autenticación.
+                <?php endif; ?>
+            </p>
+        </div>
+        <?php if (empty($mfaEnabled)): ?>
+            <a href="<?= base_url('admin/mfa-setup') ?>" class="btn btn-small">
+                <i class="material-icons icon-16" aria-hidden="true">verified_user</i>
+                Activar MFA
+            </a>
+        <?php else: ?>
+            <span class="inline-flex px-2 py-0.5 text-xs rounded-full bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300">Activada</span>
+        <?php endif; ?>
+    </div>
+
+    <?php if (!empty($mfaEnabled)): ?>
+    <form method="POST" action="<?= base_url('admin/mfa/recovery-regenerate') ?>" class="mt-4 flex items-end gap-3 flex-wrap">
+        <?= Csrf::field() ?>
+        <div>
+            <label class="block text-xs text-ink-muted mb-1">Contraseña actual</label>
+            <input type="password" name="password" required autocomplete="current-password"
+                   class="px-3 py-2 rounded-lg border border-line-strong bg-input text-ink text-sm focus:ring-2 focus:ring-brand-500 outline-none">
+        </div>
+        <div>
+            <label class="block text-xs text-ink-muted mb-1">Código o recuperación</label>
+            <input type="text" name="code" required autocomplete="one-time-code" inputmode="numeric"
+                   class="px-3 py-2 rounded-lg border border-line-strong bg-input text-ink text-sm font-mono focus:ring-2 focus:ring-brand-500 outline-none w-44">
+        </div>
+        <button type="submit" class="px-3 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">
+            Regenerar códigos
+        </button>
+        <button type="submit" formaction="<?= base_url('admin/mfa/disable') ?>"
+                onclick="return confirm('¿Desactivar la verificación en dos pasos? Se revocarán también los equipos de confianza.');"
+                class="px-3 py-2 text-sm font-medium rounded-lg text-danger hover:underline">
+            Desactivar MFA
+        </button>
+    </form>
+    <?php endif; ?>
+
+    <?php if (!empty($mfaEnabled)): ?>
+    <div class="mt-6 pt-4 border-t border-line">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+            <h4 class="text-sm font-semibold">Equipos de confianza</h4>
+            <?php if (!empty($trustedDevices)): ?>
+            <form method="POST" action="<?= base_url('admin/trusted-device/revoke') ?>">
+                <?= Csrf::field() ?>
+                <input type="hidden" name="all" value="1">
+                <button type="submit" class="text-xs text-danger hover:underline">Revocar todos</button>
+            </form>
+            <?php endif; ?>
+        </div>
+        <p class="text-xs text-ink-muted mt-1">
+            Equipos que omiten el código MFA durante 30 días. Caducan solos y se revocan al cambiar la contraseña.
+        </p>
+        <?php if (empty($trustedDevices)): ?>
+            <p class="text-xs text-ink-soft mt-3 mb-0">No hay equipos de confianza activos.</p>
+        <?php else: ?>
+            <div class="overflow-x-auto mt-3">
+            <table class="data-table w-full text-sm">
+                <thead><tr class="border-b border-line bg-muted text-xs text-ink-muted uppercase">
+                    <th class="text-left px-3 py-2">IP</th>
+                    <th class="text-left px-3 py-2">Último uso</th>
+                    <th class="text-left px-3 py-2">Caduca</th>
+                    <th class="text-right px-3 py-2"></th>
+                </tr></thead>
+                <tbody class="divide-y divide-line-subtle">
+                    <?php foreach ($trustedDevices as $dev): ?>
+                        <tr class="hover:bg-muted">
+                            <td class="px-3 py-2 font-mono text-xs"><?= e((string)($dev['last_ip'] ?? '—')) ?></td>
+                            <td class="px-3 py-2 text-xs text-ink-muted"><?= e(format_date((string)($dev['last_used_at'] ?? $dev['created_at']))) ?></td>
+                            <td class="px-3 py-2 text-xs text-ink-muted"><?= e(format_date((string)$dev['expires_at'])) ?></td>
+                            <td class="px-3 py-2 text-right">
+                                <form method="POST" action="<?= base_url('admin/trusted-device/revoke') ?>" class="inline">
+                                    <?= Csrf::field() ?>
+                                    <input type="hidden" name="id" value="<?= (int)$dev['id'] ?>">
+                                    <button type="submit" class="text-xs text-danger hover:underline">Revocar</button>
+                                </form>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+            </div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+</div>
+
 <?php if (!empty($webauthnEnabled)): ?>
 <div class="card p-4 mb-6" id="webauthn-card">
     <div class="flex items-start justify-between gap-3 flex-wrap">

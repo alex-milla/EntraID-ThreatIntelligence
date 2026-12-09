@@ -12,9 +12,10 @@ class Auth
     private const MAX_LOGIN_TIME = 7200; // 2 horas
 
     /**
-     * Intenta iniciar sesión.
+     * Valida usuario/contraseña SIN crear sesión: el segundo factor, si está
+     * activo, se pide después. Devuelve la fila del usuario o null.
      */
-    public static function attempt(string $username, string $password): bool
+    public static function authenticate(string $username, string $password): ?array
     {
         $username = trim($username);
         $user = Database::fetchOne(
@@ -26,43 +27,64 @@ class Auth
             // Delay para prevenir timing attacks
             usleep(random_int(100000, 300000));
             self::recordLogin($username, null, false, 'no_user');
-            return false;
+            return null;
         }
 
         if (!Encryption::verifyPassword($password, $user['password_hash'])) {
             // Retardo también en contraseña incorrecta (no filtrar por tiempos)
             usleep(random_int(100000, 300000));
             self::recordLogin($username, (int)$user['id'], false, 'bad_credentials');
-            return false;
+            return null;
         }
 
-        // Actualizar último login
+        return $user;
+    }
+
+    /**
+     * Crea la sesión autenticada. Solo se llama cuando todos los factores
+     * (contraseña + MFA, passkey o código de recuperación) han sido validados.
+     */
+    public static function completeLogin(array $user, string $reason = 'password'): void
+    {
+        $userId = (int)$user['id'];
+
         Database::update(
             "UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-            [$user['id']]
+            [$userId]
         );
 
-        // Guardar en sesión
         Session::regenerate();
-        Session::set(self::SESSION_USER_KEY, (int)$user['id']);
+        Session::set(self::SESSION_USER_KEY, $userId);
         Session::set(self::SESSION_LOGIN_TIME, time());
         Session::set('auth_user', [
-            'id'           => (int)$user['id'],
-            'username'     => $user['username'],
-            'email'        => $user['email'],
-            'display_name' => $user['display_name'],
-            'role'         => $user['role'],
+            'id'                   => $userId,
+            'username'             => $user['username'],
+            'email'                => $user['email'],
+            'display_name'         => $user['display_name'],
+            'role'                 => $user['role'],
+            'must_change_password' => (int)($user['must_change_password'] ?? 0),
         ]);
 
-        self::recordLogin($username, (int)$user['id'], true, 'ok');
-        log_activity('auth.login', ['username' => $user['username']]);
-        return true;
+        self::clearLoginAttempts();
+        self::recordLogin((string)$user['username'], $userId, true, $reason);
+        log_activity('auth.login', ['username' => $user['username'], 'method' => $reason], $userId);
+    }
+
+    /** Redirección común tras un login completo. */
+    public static function afterLogin(array $user): never
+    {
+        clear_old_input();
+        if (!empty($user['must_change_password'])) {
+            flash('warning', 'Debes cambiar tu contraseña antes de continuar.');
+            redirect(base_url('admin/change-password'));
+        }
+        redirect(base_url('admin'));
     }
 
     /**
      * Inicia sesión por un ID de usuario ya verificado (p. ej. passkey).
-     * No sustituye a attempt(): el verificador criptográfico ya ha validado
-     * la identidad antes de llegar aquí.
+     * No sustituye a authenticate(): el verificador criptográfico ya ha
+     * validado la identidad antes de llegar aquí.
      */
     public static function loginById(int $userId, string $reason = 'webauthn'): bool
     {
@@ -71,23 +93,7 @@ class Auth
             self::recordLogin('', $userId, false, 'no_user');
             return false;
         }
-
-        Database::update(
-            "UPDATE users SET last_login_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-            [$user['id']]
-        );
-        Session::regenerate();
-        Session::set(self::SESSION_USER_KEY, (int)$user['id']);
-        Session::set(self::SESSION_LOGIN_TIME, time());
-        Session::set('auth_user', [
-            'id'           => (int)$user['id'],
-            'username'     => $user['username'],
-            'email'        => $user['email'],
-            'display_name' => $user['display_name'],
-            'role'         => $user['role'],
-        ]);
-        self::recordLogin((string)$user['username'], (int)$user['id'], true, $reason);
-        log_activity('auth.login', ['username' => $user['username'], 'method' => $reason], (int)$user['id']);
+        self::completeLogin($user, $reason);
         return true;
     }
 
@@ -105,7 +111,7 @@ class Auth
                 [
                     $username !== '' ? substr($username, 0, 190) : null,
                     $userId,
-                    client_ip(),
+                    self::clientIp(),
                     substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 255),
                     $success ? 1 : 0,
                     substr($reason, 0, 40),
@@ -117,12 +123,87 @@ class Auth
     }
 
     /**
-     * Cierra la sesión.
+     * IP real para el rate limit. Solo confía en cabeceras de proxy si el
+     * peer directo es Cloudflare o si AUTH_TRUST_PROXY está activado.
+     */
+    public static function clientIp(): string
+    {
+        $remote = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $trusted = (defined('AUTH_TRUST_PROXY') && AUTH_TRUST_PROXY) || self::isCloudflare($remote);
+        if (!$trusted) {
+            return $remote;
+        }
+        foreach (['HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP'] as $header) {
+            if (!empty($_SERVER[$header])) {
+                $candidate = trim(explode(',', (string)$_SERVER[$header])[0]);
+                if (filter_var($candidate, FILTER_VALIDATE_IP)) {
+                    return $candidate;
+                }
+            }
+        }
+        return $remote;
+    }
+
+    /** Rangos IPv4 de Cloudflare (los IPv6 se tratan como peer directo). */
+    private static function isCloudflare(string $ip): bool
+    {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return false;
+        }
+        static $ranges = [
+            '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+            '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
+            '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+            '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+        ];
+        $ipLong = ip2long($ip);
+        if ($ipLong === false) {
+            return false;
+        }
+        foreach ($ranges as $cidr) {
+            [$net, $bits] = explode('/', $cidr);
+            $mask = -1 << (32 - (int)$bits);
+            if (($ipLong & $mask) === (ip2long($net) & $mask)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** ¿Hay demasiados fallos recientes desde esta IP? */
+    public static function isRateLimited(?string $ip = null, int $max = 5, int $windowMinutes = 15): bool
+    {
+        $ip = $ip ?? self::clientIp();
+        try {
+            $stmt = Database::getInstance()->prepare(
+                "SELECT COUNT(*) FROM login_attempts
+                 WHERE ip = ? AND success = 0 AND created_at > datetime('now', ?)"
+            );
+            $stmt->execute([$ip, '-' . max(1, $windowMinutes) . ' minutes']);
+            return (int)$stmt->fetchColumn() >= $max;
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    /** Limpia los intentos de una IP; solo tras autenticación completa. */
+    public static function clearLoginAttempts(?string $ip = null): void
+    {
+        try {
+            Database::query("DELETE FROM login_attempts WHERE ip = ?", [$ip ?? self::clientIp()]);
+        } catch (Throwable $e) {
+            // El login nunca falla por la contabilidad del throttle.
+        }
+    }
+
+    /**
+     * Cierra la sesión y revoca el equipo de confianza actual.
      */
     public static function logout(): void
     {
         $userId = self::id();
         log_activity('auth.logout', [], $userId);
+        TrustedDevice::revokeCurrent();
         Session::destroy();
     }
 
@@ -135,10 +216,11 @@ class Auth
             return false;
         }
 
-        // Verificar expiración de sesión
+        // Verificar expiración de sesión. Se destruye SOLO la sesión: el equipo
+        // de confianza (cookie aparte) debe sobrevivir para saltar el MFA.
         $loginTime = Session::get(self::SESSION_LOGIN_TIME, 0);
         if (time() - $loginTime > self::MAX_LOGIN_TIME) {
-            self::logout();
+            Session::destroy();
             return false;
         }
 
@@ -227,6 +309,10 @@ class Auth
             "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = datetime('now') WHERE id = ?",
             [$hash, $userId]
         );
+
+        // Un cambio de contraseña invalida los equipos de confianza.
+        TrustedDevice::revokeAll($userId);
+        TrustedDevice::clearCookie();
 
         log_activity('auth.password_changed', [], $userId);
         return ['success' => true];
@@ -378,6 +464,14 @@ class Auth
         $params[] = $userId;
 
         Database::update("UPDATE users SET $sets WHERE id = ?", $params);
+
+        if ($newPassword !== '') {
+            // Reset/cambio de contraseña: los equipos de confianza dejan de valer.
+            TrustedDevice::revokeAll($userId);
+            if ($userId === self::id()) {
+                TrustedDevice::clearCookie();
+            }
+        }
 
         log_activity('user.updated', [
             'user_id'       => $userId,

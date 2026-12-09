@@ -49,6 +49,50 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
         </div>
 
         <!-- Formulario -->
+        <?php if (!empty($mfaPending)): ?>
+        <form method="POST" action="<?= base_url('admin/login') ?>" class="card p-6">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="verify_mfa">
+
+            <?php if (!empty($error)): ?>
+                <div class="alert alert-error"><?= e($error) ?></div>
+            <?php endif; ?>
+
+            <?php
+            $flashData = flash();
+            foreach ($flashData as $type => $msg):
+                $alertClass = match ($type) {
+                    'success' => 'alert-success',
+                    'warning' => 'alert-warning',
+                    'error'   => 'alert-error',
+                    default   => 'alert-info',
+                };
+            ?>
+                <div class="alert <?= $alertClass ?>"><?= e($msg) ?></div>
+            <?php endforeach; ?>
+
+            <p class="text-sm text-ink-muted mt-0 mb-4">
+                Introduce el código de 6 dígitos de tu aplicación de autenticación
+                o uno de tus códigos de recuperación.
+            </p>
+
+            <div class="input-field">
+                <label for="code">Código de verificación</label>
+                <input type="text" id="code" name="code" required autofocus
+                       autocomplete="one-time-code" inputmode="numeric"
+                       placeholder="123456" maxlength="20">
+            </div>
+
+            <button type="submit" class="btn w-full">
+                <i class="material-icons icon-16" aria-hidden="true">verified_user</i>
+                Verificar
+            </button>
+            <a href="<?= base_url('admin/login') ?>?cancel=1"
+               class="block text-center text-xs text-ink-muted hover:underline mt-4">
+                Cancelar y volver
+            </a>
+        </form>
+        <?php else: ?>
         <form method="POST" action="<?= base_url('admin/login') ?>" class="card p-6">
             <?= Csrf::field() ?>
 
@@ -80,11 +124,17 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
                 <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="••••••••">
             </div>
 
+            <label class="flex items-center gap-2 text-sm text-ink-muted mb-4">
+                <input type="checkbox" name="remember_device" value="1">
+                Recordar este equipo 30 días (omite el código MFA)
+            </label>
+
             <button type="submit" class="btn w-full">
                 <i class="material-icons icon-16" aria-hidden="true">login</i>
                 Entrar
             </button>
         </form>
+        <?php endif; ?>
 
         <?php if (!empty($webauthn)): ?>
         <div class="mt-3">

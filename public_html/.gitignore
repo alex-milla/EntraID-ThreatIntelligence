@@ -40,6 +40,9 @@ storage/threatfox-export.csv
 .DS_Store
 Thumbs.db
 
+# Clave local de cifrado del secreto MFA (v0.4.29.14)
+storage/.mfa_key
+
 # IDE
 .idea/
 .vscode/

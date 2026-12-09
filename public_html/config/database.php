@@ -44,6 +44,22 @@ class Database
      */
     private static function migrateSchema(PDO $db): void
     {
+        // v0.4.29.14: segundo factor TOTP y equipos de confianza.
+        $userCols = [];
+        foreach ($db->query("PRAGMA table_info(users)") as $c) {
+            $userCols[$c['name']] = true;
+        }
+        foreach ([
+            'mfa_secret_enc'   => 'TEXT',
+            'mfa_enabled'      => 'INTEGER NOT NULL DEFAULT 0',
+            'mfa_last_step'    => 'INTEGER NOT NULL DEFAULT 0',
+            'mfa_confirmed_at' => 'TEXT',
+        ] as $column => $type) {
+            if (!isset($userCols[$column])) {
+                $db->exec("ALTER TABLE users ADD COLUMN {$column} {$type}");
+            }
+        }
+
         $cols = [];
         foreach ($db->query("PRAGMA table_info(tenants)") as $c) {
             $cols[$c['name']] = true;
@@ -227,6 +243,10 @@ class Database
             role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
             must_change_password INTEGER NOT NULL DEFAULT 0,
             last_login_at TEXT,
+            mfa_secret_enc TEXT,
+            mfa_enabled INTEGER NOT NULL DEFAULT 0,
+            mfa_last_step INTEGER NOT NULL DEFAULT 0,
+            mfa_confirmed_at TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         )");
@@ -562,6 +582,30 @@ class Database
         )");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_login_attempts_created ON login_attempts(created_at)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_login_attempts_ip ON login_attempts(ip, created_at)");
+
+        // v0.4.29.14: códigos de recuperación del segundo factor (solo hash).
+        $db->exec("CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            code_hash TEXT NOT NULL,
+            used_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_mfa_recovery_user ON mfa_recovery_codes(user_id, used_at)");
+
+        // v0.4.29.14: equipos de confianza (cookie de 30 días, token hasheado).
+        $db->exec("CREATE TABLE IF NOT EXISTS trusted_devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            expires_at TEXT NOT NULL,
+            last_used_at TEXT,
+            last_ip TEXT,
+            user_agent TEXT,
+            revoked_at TEXT
+        )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id)");
 
         $db->exec("CREATE TABLE IF NOT EXISTS incidents (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

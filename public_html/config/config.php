@@ -84,6 +84,9 @@ define('APP_VERSION', is_file($appVersionFile) ? (trim((string)@file_get_content
 // Seguridad
 define('ENCRYPTION_KEY', $env['ENCRYPTION_KEY'] ?? '');
 define('SESSION_SECRET', $env['SESSION_SECRET'] ?? bin2hex(random_bytes(32)));
+// Confiar en las cabeceras de proxy (X-Forwarded-For / CF-Connecting-IP) para
+// resolver la IP real en el rate limit de autenticación. Por defecto, no.
+define('AUTH_TRUST_PROXY', ($env['AUTH_TRUST_PROXY'] ?? 'false') === 'true');
 
 // Base de datos
 define('DB_PATH', ROOT_PATH . '/' . ($env['DB_PATH'] ?? 'storage/database.sqlite'));
