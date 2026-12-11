@@ -38,6 +38,33 @@ if (!function_exists('llm_is_versioned_base')) {
     }
 }
 
+if (!function_exists('llm_normalize_gemini_base')) {
+    /**
+     * Google expone la API compatible con OpenAI bajo /v1beta/openai. Si el
+     * usuario escribe el host o /v1beta (sin /openai), se completa la ruta;
+     * un endpoint completo o ya normalizado se deja tal cual.
+     */
+    function llm_normalize_gemini_base(string $url): string
+    {
+        $u = rtrim(trim($url), '/');
+        if ($u === '') {
+            return '';
+        }
+        $host = strtolower((string)(parse_url($u, PHP_URL_HOST) ?? ''));
+        if ($host !== 'generativelanguage.googleapis.com') {
+            return $u;
+        }
+        $path = rtrim((string)(parse_url($u, PHP_URL_PATH) ?? ''), '/');
+        if (str_contains($path, '/openai')) {
+            return $u;
+        }
+        // Quita /v1beta o /v1beta1 sobrantes y añade el prefijo real.
+        $path = preg_replace('#/v\d+[a-z0-9]*$#i', '', $path) ?? $path;
+        $scheme = (string)(parse_url($u, PHP_URL_SCHEME) ?: 'https');
+        return $scheme . '://' . $host . $path . '/v1beta/openai';
+    }
+}
+
 if (!function_exists('llm_openai_endpoints')) {
     /**
      * Endpoints de chat compatibles con OpenAI, en orden de preferencia.
@@ -47,12 +74,13 @@ if (!function_exists('llm_openai_endpoints')) {
      *   añade solo /chat/completions.
      * - Si es una raíz se prueba /v1/chat/completions y, como respaldo,
      *   /chat/completions.
+     * - Gemini se normaliza a /v1beta/openai antes de resolver.
      *
      * @return string[]
      */
     function llm_openai_endpoints(string $url): array
     {
-        $raw = rtrim(trim($url), '/');
+        $raw = llm_normalize_gemini_base($url);
         if ($raw === '') {
             return [];
         }
@@ -104,7 +132,7 @@ if (!function_exists('llm_model_endpoints')) {
      */
     function llm_model_endpoints(string $url): array
     {
-        $raw = rtrim(trim($url), '/');
+        $raw = rtrim(llm_normalize_gemini_base($url), '/');
         if ($raw === '') {
             return [];
         }
@@ -161,7 +189,42 @@ if (!function_exists('llm_models_from_response')) {
             }
         }
 
-        return array_values(array_unique($ids));
+        return array_values(array_unique(array_map(
+            // Google devuelve «models/gemini-2.5-flash»: el identificador útil
+            // para el campo Modelo es sin el prefijo.
+            static fn(string $id): string => preg_replace('#^models/#i', '', $id) ?? $id,
+            $ids
+        )));
+    }
+}
+
+if (!function_exists('llm_pick_suggested_model')) {
+    /**
+     * Primer modelo «de chat» de una lista del servidor.
+     *
+     * En proveedores cloud multi-modelo (OpenAI, Gemini, NVIDIA NIM) el primer
+     * elemento de /models puede ser un modelo de embeddings, moderación o
+     * imagen: proponerlo como modelo por defecto solo genera errores raros.
+     *
+     * @param string[] $models
+     */
+    function llm_pick_suggested_model(array $models, string $provider = ''): string
+    {
+        $skip = [
+            'embedding', 'bge-', 'whisper', 'tts', 'dall-e', 'rerank', 'moderation',
+            'aqa', 'imagen', 'stable-diffusion', 'sdxl', 'clip', 'guard', 'reward',
+        ];
+        foreach ($models as $m) {
+            $low = strtolower((string)$m);
+            $bad = false;
+            foreach ($skip as $needle) {
+                if (str_contains($low, $needle)) { $bad = true; break; }
+            }
+            if (!$bad) {
+                return (string)$m;
+            }
+        }
+        return (string)($models[0] ?? '');
     }
 }
 
@@ -178,7 +241,18 @@ if (!function_exists('llm_err_is_model_error')) {
     function llm_err_is_model_error(string $msg): bool
     {
         $low = strtolower($msg);
-        foreach (['model not found', 'model_not_found', 'invalid model', 'unknown model', 'no such model', 'model does not exist', 'model is not loaded', 'modelo no encontrado'] as $needle) {
+        foreach ([
+            'model not found', 'model_not_found', 'invalid model', 'unknown model',
+            'no such model', 'model does not exist', 'model is not loaded',
+            'modelo no encontrado',
+            // Google (endpoint OpenAI): «models/x is not found for API version
+            // v1beta, or is not supported for generateContent».
+            'is not found for api version', 'not supported for generatecontent',
+            // OpenAI: «The model `x` does not exist or you do not have access».
+            'does not exist or you do not have access',
+            // NVIDIA NIM / FastAPI.
+            'not a valid model', 'unsupported model', 'model is not supported',
+        ] as $needle) {
             if (str_contains($low, $needle)) {
                 return true;
             }
@@ -993,6 +1067,7 @@ if (!function_exists('llm_is_cloud_host')) {
             'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com',
             'api.mistral.ai', 'ollama.com', 'openrouter.ai', 'api.deepseek.com',
             'api.groq.com', 'api.together.xyz', 'api.fireworks.ai',
+            'integrate.api.nvidia.com', 'api.nvidia.com', 'build.nvidia.com',
         ] as $cloud) {
             if ($host === $cloud || str_ends_with($host, '.' . $cloud)) {
                 return true;

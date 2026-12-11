@@ -46,6 +46,9 @@ try {
         'mistral por defecto' => ['https://api.mistral.ai/v1/chat/completions', ['https://api.mistral.ai/v1/chat/completions']],
         'base /api/v1'        => ['https://host.local/api/v1', ['https://host.local/api/v1/chat/completions']],
         'v1beta/openai'       => ['https://host.local/v1beta/openai', ['https://host.local/v1beta/openai/chat/completions']],
+        'gemini raíz'         => ['https://generativelanguage.googleapis.com', ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions']],
+        'gemini /v1beta'      => ['https://generativelanguage.googleapis.com/v1beta/', ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions']],
+        'nvidia /v1'          => ['https://integrate.api.nvidia.com/v1', ['https://integrate.api.nvidia.com/v1/chat/completions']],
     ];
     foreach ($cases as $label => $pair) {
         $got = llm_openai_endpoints($pair[0]);
@@ -99,6 +102,11 @@ try {
         sameList(llm_model_endpoints('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'), ['https://generativelanguage.googleapis.com/v1beta/openai/models', 'https://generativelanguage.googleapis.com/v1beta/openai/api/tags']),
         json_encode(llm_model_endpoints('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'))
     );
+    check(
+        'modelos de gemini desde la raíz (normaliza /v1beta/openai)',
+        sameList(llm_model_endpoints('https://generativelanguage.googleapis.com'), ['https://generativelanguage.googleapis.com/v1beta/openai/models', 'https://generativelanguage.googleapis.com/v1beta/openai/api/tags']),
+        json_encode(llm_model_endpoints('https://generativelanguage.googleapis.com'))
+    );
 
     // ============================================================
     // 5 - Interpretación de los listados de modelos
@@ -114,6 +122,15 @@ try {
     check('modelos respuesta vacía', llm_models_from_response([]) === []);
     check('modelos respuesta basura', llm_models_from_response(['data' => [['x' => 1], null], 'models' => [123]]) === []);
 
+    // Google devuelve «models/gemini-2.5-flash»: se quita el prefijo.
+    $geminiList = ['data' => [['id' => 'models/gemini-2.5-flash'], ['id' => 'models/text-embedding-004']]];
+    check('modelos Gemini: sin prefijo models/', sameList(llm_models_from_response($geminiList), ['gemini-2.5-flash', 'text-embedding-004']));
+
+    // Sugerencia: se salta embeddings/moderación/aqa.
+    check('sugerido: salta embeddings', llm_pick_suggested_model(['text-embedding-004', 'bge-m3', 'gemini-2.5-flash']) === 'gemini-2.5-flash');
+    check('sugerido: todos no-chat → el primero', llm_pick_suggested_model(['whisper-1', 'tts-1']) === 'whisper-1');
+    check('sugerido: lista vacía', llm_pick_suggested_model([]) === '');
+
     // ============================================================
     // 6 - Clasificación de errores
     // ============================================================
@@ -126,6 +143,9 @@ try {
     check('404 de modelo se detecta', llm_err_is_model_error($msgModel));
 
     check('modelo inválido (invalid model)', llm_err_is_model_error('LLM API Error (400): invalid model name'));
+    check('modelo Gemini retirado', llm_err_is_model_error('LLM API Error (404): models/gemini-1.5-flash is not found for API version v1beta, or is not supported for generateContent.'));
+    check('modelo OpenAI sin acceso', llm_err_is_model_error('LLM API Error (404): The model `gpt-5` does not exist or you do not have access to it.'));
+    check('404 de ruta sigue sin ser modelo', !llm_err_is_model_error('LLM API Error (404): File Not Found'));
     check('503 se detecta', llm_err_is_unavailable('LLM API Error (503): Loading model'));
     check('503 en texto', llm_err_is_unavailable('server is loading the model'));
     check('timeout se detecta', llm_err_is_timeout('Error cURL: Operation timed out after 120000 milliseconds'));
@@ -377,6 +397,8 @@ try {
     check('razonamiento: ministral no', !llm_model_is_reasoning('Ministral-3B-Instruct'));
     check('cloud: api.openai.com', llm_is_cloud_host('https://api.openai.com/v1'));
     check('cloud: ollama.com', llm_is_cloud_host('https://ollama.com'));
+    check('cloud: NVIDIA NIM', llm_is_cloud_host('https://integrate.api.nvidia.com/v1'));
+    check('cloud: Gemini', llm_is_cloud_host('https://generativelanguage.googleapis.com/v1beta/openai'));
     check('cloud: localhost no', !llm_is_cloud_host('http://localhost:11434'));
     check('cloud: IP privada no', !llm_is_cloud_host('http://10.0.0.198:8080/v1'));
     check('cloud: vacío no', !llm_is_cloud_host(''));

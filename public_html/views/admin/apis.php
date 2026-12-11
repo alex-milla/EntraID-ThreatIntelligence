@@ -13,6 +13,7 @@ $providers = [
     'ollama_cloud' => 'Ollama Cloud (API)',
     'gemini'    => 'Google Gemini',
     'mistral'   => 'Mistral',
+    'nvidia'    => 'NVIDIA (NIM / Build)',
     'custom'    => 'Personalizado (compatible OpenAI)',
 ];
 $editId = (int)($editProfile['id'] ?? 0);
@@ -629,7 +630,8 @@ var MODEL_SUGGESTIONS = {
     openai:    ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
     mistral:   ['mistral-large-latest', 'mistral-small-latest', 'open-mistral-nemo', 'codestral-latest'],
     anthropic: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
-    gemini:    ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash'],
+    gemini:    ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+    nvidia:    ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen3-235b-a22b', 'nvidia/llama-3.3-nemotron-super-49b-v1', 'google/gemma-3-27b-it'],
     azure:     ['gpt-4o-mini', 'gpt-4o'],
     ollama:    ['llama3.1', 'qwen2.5', 'mistral', 'phi3'],
     ollama_cloud: ['gpt-oss:120b', 'gpt-oss:20b', 'gemma4:31b'],
@@ -652,7 +654,8 @@ var BASE_URL_HINTS = {
     ollama_cloud: 'Vacío = https://ollama.com.',
     openai: 'Vacío = https://api.openai.com. Para un proxy compatible, la raíz: la app añade /v1/chat/completions.',
     mistral: 'Vacío = https://api.mistral.ai.',
-    gemini: 'Vacío = endpoint compatible OpenAI de Gemini.',
+    gemini: 'Vacío = endpoint compatible OpenAI de Gemini (la app normaliza a /v1beta/openai).',
+    nvidia: 'Vacío = https://integrate.api.nvidia.com/v1. La app añade /chat/completions.',
     anthropic: 'Vacío = https://api.anthropic.com/v1/messages.',
     azure: 'Base URL del recurso: https://recurso.openai.azure.com (sin ruta).',
     custom: 'Raíz del servidor (p. ej. https://host o https://host/v1). La app añade /v1/chat/completions; también acepta el endpoint completo.'
@@ -665,7 +668,8 @@ function updateBaseUrlHint() {
 }
 function fillModels(models, suggested) {
     var input = document.getElementById('model-input');
-    if (input && suggested) { input.value = suggested; }
+    // No pisar un modelo que el usuario ya haya escrito.
+    if (input && suggested && !input.value.trim()) { input.value = suggested; }
     var list = document.getElementById('model-suggestions');
     if (!list) return;
     list.innerHTML = '';

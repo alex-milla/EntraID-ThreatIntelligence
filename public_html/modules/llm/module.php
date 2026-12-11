@@ -145,13 +145,20 @@ class Module_Llm extends BaseModule
                     $res['thinking'] = $thinking;
                 }
 
-                // El modelo gastó toda la salida razonando: se reintenta una vez
-                // SIN razonamiento, para que el presupuesto entero vaya a la
-                // respuesta. Con modelos pequeños (3B) el razonamiento es
-                // contraproducente y este reintento suele resolverlo.
-                if ($split['content'] === '' && $thinking !== '' && ($options['think'] ?? true) !== false) {
+                // El modelo gastó toda la salida razonando (o la cortó por
+                // longitud): se reintenta una vez SIN razonamiento y con más
+                // margen de salida, para que el presupuesto vaya a la respuesta.
+                // Con modelos pequeños (3B) o razonadores cloud (Gemini 2.5,
+                // NIM, o-series) el razonamiento es contraproducente.
+                $exhausted = $split['content'] === ''
+                    && ($thinking !== '' || (string)($res['finish_reason'] ?? '') === 'length');
+                if ($exhausted) {
                     $retryOptions = $options;
                     $retryOptions['think'] = false;
+                    // Más margen de salida, sin comerse la ventana del modelo.
+                    $window = (int)($fit['window'] ?? 0);
+                    $retryCap = $window > 0 ? max(256, (int)floor($window * 0.40)) : 1024;
+                    $retryOptions['max_tokens'] = max((int)($options['max_tokens'] ?? 0), min(1024, $retryCap));
                     try {
                         $retry = $this->dispatch($cfg, $systemPrompt, $userPrompt, $retryOptions);
                         if (!empty($retry['success']) && isset($retry['content'])) {
@@ -360,7 +367,7 @@ class Module_Llm extends BaseModule
     {
         // Los proveedores cloud no publican /props: no se les molesta.
         $provider = (string)($cfg['provider'] ?? '');
-        if (in_array($provider, ['openai', 'anthropic', 'azure', 'gemini', 'mistral', 'ollama_cloud'], true)) {
+        if (in_array($provider, ['openai', 'anthropic', 'azure', 'gemini', 'mistral', 'nvidia', 'ollama_cloud'], true)) {
             return 0;
         }
 
@@ -453,7 +460,7 @@ class Module_Llm extends BaseModule
     {
         return match ($cfg['provider']) {
             // Compatibles con la API de chat/completions de OpenAI
-            'openai', 'custom', 'gemini', 'mistral'
+            'openai', 'custom', 'gemini', 'mistral', 'nvidia'
                         => $this->callOpenAI($cfg, $system, $user, $options),
             'anthropic' => $this->callAnthropic($cfg, $system, $user, $options),
             'ollama', 'ollama_cloud'
@@ -477,7 +484,7 @@ class Module_Llm extends BaseModule
             return ['success' => false, 'error' => 'Falta la API key'];
         }
         try {
-            $res = $this->dispatch($cfg, 'Eres un asistente.', 'ping', ['max_tokens' => 5]);
+            $res = $this->dispatch($cfg, 'Eres un asistente.', 'ping', ['max_tokens' => 256, 'think' => false]);
             if (!empty($res['success'])) {
                 return ['success' => true, 'message' => 'Conexión correcta con ' . $cfg['provider'] . ' (' . ($res['model'] ?? $cfg['model']) . ')'];
             }
@@ -495,8 +502,9 @@ class Module_Llm extends BaseModule
     {
         // Endpoints y modelos por defecto de los proveedores compatibles con OpenAI
         [$defaultUrl, $defaultModel] = match ($cfg['provider']) {
-            'gemini'   => ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', 'gemini-1.5-flash'],
+            'gemini'   => ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', 'gemini-2.5-flash'],
             'mistral'  => ['https://api.mistral.ai/v1/chat/completions', 'mistral-large-latest'],
+            'nvidia'   => ['https://integrate.api.nvidia.com/v1/chat/completions', 'meta/llama-3.3-70b-instruct'],
             default    => ['https://api.openai.com/v1/chat/completions', 'gpt-4o-mini'],
         };
         $apiUrl = trim((string)($cfg['api_url'] ?? ''));
@@ -504,8 +512,19 @@ class Module_Llm extends BaseModule
         $urls = llm_openai_endpoints($base) ?: [$defaultUrl];
         $model = trim((string)($cfg['model'] ?? ''));
 
-        // Sin modelo configurado en un servidor propio: se pregunta cuál sirve.
-        if ($model === '' && $apiUrl !== '') {
+        // Gemini acepta el id con o sin el prefijo «models/».
+        if ((string)$cfg['provider'] === 'gemini') {
+            $model = preg_replace('#^models/#i', '', $model) ?? $model;
+        }
+
+        // ¿Host de un proveedor cloud multi-modelo? Ahí /v1/models lista cientos
+        // de modelos (embeddings incluidos) y sustituir el modelo en silencio
+        // esconde el error real: mejor pedir el id exacto.
+        $isCloud = llm_is_cloud_host($base)
+            || in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia', 'azure', 'anthropic'], true);
+
+        // Sin modelo configurado: se pregunta cuál sirve el servidor.
+        if ($model === '' && ($apiUrl !== '' || $isCloud)) {
             $model = $this->firstModel($cfg, $base);
         }
         if ($model === '') {
@@ -526,7 +545,10 @@ class Module_Llm extends BaseModule
 
                 // El servidor existe pero el modelo pedido no es el cargado:
                 // se resuelve por /v1/models y se reintenta una sola vez.
-                if (!$modelRetried && llm_err_is_model_error($e->getMessage())) {
+                // Solo en servidores locales de un modelo (llama.cpp, LM Studio):
+                // en un cloud multi-modelo esto sustituiría el modelo elegido
+                // por otro cualquiera.
+                if (!$modelRetried && !$isCloud && llm_err_is_model_error($e->getMessage())) {
                     $modelRetried = true;
                     $found = $this->firstModel($cfg, $base);
                     if ($found !== '' && $found !== $model) {
@@ -561,12 +583,15 @@ class Module_Llm extends BaseModule
         $think = $this->wantsThinking($options);
         $system = $this->noThinkSystem($system, $cfg, $options);
 
+        $messages = [];
+        if (trim($system) !== '') {
+            $messages[] = ['role' => 'system', 'content' => $system];
+        }
+        $messages[] = ['role' => 'user', 'content' => $user];
+
         $payload = [
             'model'       => $model,
-            'messages'    => [
-                ['role' => 'system', 'content' => $system],
-                ['role' => 'user',   'content' => $user],
-            ],
+            'messages'    => $messages,
             'max_tokens'  => llm_effective_max_tokens((int)($options['max_tokens'] ?? $cfg['max_tokens']), $cfg),
             'temperature' => (float)($options['temperature'] ?? 0.3),
             'stream'      => false,
@@ -582,27 +607,109 @@ class Module_Llm extends BaseModule
             }
         }
 
-        $body = json_encode($payload);
-
         $headers = ['Content-Type: application/json'];
         $key = trim((string)($cfg['api_key'] ?? ''));
         if ($key !== '') {
             $headers[] = 'Authorization: Bearer ' . $key;
         }
 
-        $response = $this->httpPost($url, (string)$body, $headers, (int)($options['timeout'] ?? ($cfg['timeout'] ?? 120)));
-        $content = $response['choices'][0]['message']['content'] ?? null;
-        if ($content === null) {
-            throw new RuntimeException('Respuesta vacía del modelo (' . $url . ')');
+        $timeout = (int)($options['timeout'] ?? ($cfg['timeout'] ?? 120));
+        try {
+            $response = $this->httpPost($url, (string)json_encode($payload), $headers, $timeout);
+        } catch (Throwable $e) {
+            // Modelos estrictos (OpenAI o-series/gpt-5, algunos NIM) rechazan
+            // max_tokens, temperature o el rol system: se reintenta UNA vez
+            // con el payload más compatible posible.
+            if (!$this->isParamRejection($e->getMessage())) {
+                throw $e;
+            }
+            $safe = $payload;
+            unset($safe['temperature'], $safe['chat_template_kwargs'], $safe['max_tokens']);
+            $safe['max_completion_tokens'] = (int)($payload['max_tokens'] ?? 1024);
+            $safe['messages'] = $this->mergeSystemMessage($payload['messages']);
+            $response = $this->httpPost($url, (string)json_encode($safe), $headers, $timeout);
         }
 
+        $choice = (array)($response['choices'][0] ?? []);
+        $message = (array)($choice['message'] ?? []);
+        $finish = (string)($choice['finish_reason'] ?? '');
+
+        $content = $message['content'] ?? null;
+        if (is_array($content)) {
+            // Algunos compatibles devuelven los bloques de texto como array.
+            $joined = '';
+            foreach ($content as $block) {
+                if (is_string($block)) {
+                    $joined .= $block;
+                } elseif (is_array($block) && isset($block['text'])) {
+                    $joined .= (string)$block['text'];
+                }
+            }
+            $content = $joined;
+        }
+        $content = $content === null ? '' : (string)$content;
+
         // Razonamiento separado (DeepSeek/OpenAI-compatibles con reasoning).
-        $reasoning = (string)($response['choices'][0]['message']['reasoning_content'] ?? '');
+        $reasoning = trim((string)($message['reasoning_content'] ?? $message['reasoning'] ?? ''));
+
+        // Sin texto y sin razonamiento no hay nada que devolver; con
+        // finish_reason=length el motivo es que agotó la salida.
+        if (trim($content) === '' && $reasoning === '') {
+            throw new RuntimeException(
+                $finish === 'length'
+                    ? 'El modelo agotó la salida (finish_reason=length) sin devolver contenido (' . $url . ')'
+                    : 'Respuesta vacía del modelo (' . $url . ')'
+            );
+        }
+
         $out = ['success' => true, 'content' => $content, 'model' => $model];
+        if ($finish !== '') {
+            $out['finish_reason'] = $finish;
+        }
         if ($reasoning !== '') {
             $out['thinking'] = $reasoning;
         }
         return $out;
+    }
+
+    /**
+     * ¿El error HTTP es por un parámetro que el modelo no admite? (400/422)
+     */
+    private function isParamRejection(string $msg): bool
+    {
+        $low = strtolower($msg);
+        if (!preg_match('/\(\s*(400|422)\s*\)/', $msg) && !str_contains($low, 'unsupported')) {
+            return false;
+        }
+        foreach ([
+            'unsupported parameter', 'unrecognized request argument', 'unknown field',
+            'extra fields', 'max_completion_tokens', 'max_tokens', 'temperature',
+            'chat_template_kwargs', 'does not support', 'invalid value',
+            'unexpected keyword',
+        ] as $needle) {
+            if (str_contains($low, $needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Une el mensaje system al primer user (modelos que rechazan el rol system).
+     */
+    private function mergeSystemMessage(array $messages): array
+    {
+        if (($messages[0]['role'] ?? '') !== 'system') {
+            return $messages;
+        }
+        $sys = (string)($messages[0]['content'] ?? '');
+        array_shift($messages);
+        if (($messages[0]['role'] ?? '') === 'user') {
+            $messages[0]['content'] = $sys . "\n\n" . (string)($messages[0]['content'] ?? '');
+        } else {
+            array_unshift($messages, ['role' => 'user', 'content' => $sys]);
+        }
+        return $messages;
     }
 
     private function callAnthropic(array $cfg, string $system, string $user, array $options): array
@@ -648,6 +755,7 @@ class Module_Llm extends BaseModule
             'openai'       => 'https://api.openai.com',
             'mistral'      => 'https://api.mistral.ai',
             'gemini'       => 'https://generativelanguage.googleapis.com/v1beta/openai',
+            'nvidia'       => 'https://integrate.api.nvidia.com/v1',
             default        => '',
         };
     }
@@ -666,7 +774,7 @@ class Module_Llm extends BaseModule
                 continue;
             }
             if ($models) {
-                return $models[0];
+                return llm_pick_suggested_model($models, (string)($cfg['provider'] ?? ''));
             }
         }
         return '';
@@ -755,7 +863,7 @@ class Module_Llm extends BaseModule
                     'success'   => true,
                     'models'    => $models,
                     'endpoint'  => $url,
-                    'suggested' => $models[0],
+                    'suggested' => llm_pick_suggested_model($models, $provider),
                     'context'   => $this->serverContext($cfg),
                 ];
             }
@@ -1246,6 +1354,10 @@ class Module_Llm extends BaseModule
         }
 
         if (is_array($decoded)) {
+            // Google devuelve los errores del endpoint OpenAI dentro de un array.
+            if (isset($decoded[0]) && is_array($decoded[0])) {
+                $decoded = $decoded[0];
+            }
             $err = $decoded['error'] ?? null;
             if (is_array($err)) {
                 $msg = (string)($err['message'] ?? '');
@@ -1260,6 +1372,19 @@ class Module_Llm extends BaseModule
             }
             if ($msg === '' && isset($decoded['message']) && is_string($decoded['message'])) {
                 $msg = $decoded['message'];
+            }
+            // FastAPI / NVIDIA NIM: {"detail": "..."} o {"detail":[{msg}]}.
+            if ($msg === '' && isset($decoded['detail'])) {
+                $detail = $decoded['detail'];
+                if (is_string($detail)) {
+                    $msg = $detail;
+                } elseif (is_array($detail)) {
+                    $first = $detail[0] ?? null;
+                    $msg = is_array($first) ? (string)($first['msg'] ?? '') : (string)$first;
+                }
+            }
+            if ($msg === '' && isset($decoded['title']) && is_string($decoded['title'])) {
+                $msg = $decoded['title'];
             }
             foreach (['n_prompt_tokens', 'n_ctx', 'n_predict'] as $field) {
                 if (isset($decoded[$field]) && is_numeric($decoded[$field])) {

@@ -1262,6 +1262,17 @@ if (!function_exists('llm_cfg_from_input')) {
         if ($url !== '') { $override['api_url'] = $url; }
         $key = trim((string)($input['api_key'] ?? $input['llm_api_key'] ?? ''));
         if ($key !== '') { $override['api_key'] = $key; }
+
+        // Perfil NUEVO desde el formulario: si un campo va vacío, debe quedarse
+        // vacío (endpoint/modelo por defecto del proveedor elegido) y no heredar
+        // la URL, el modelo o la clave del perfil predeterminado, que era lo que
+        // hacía que «Probar conexión» de Gemini/NVIDIA/OpenAI atacara al
+        // servidor local guardado como predeterminado.
+        if ($srcId === 0 && $provider !== '') {
+            $override['api_url'] = $url;
+            $override['model']   = $model;
+            $override['api_key'] = $key;
+        }
         if (isset($input['context_tokens']) && $input['context_tokens'] !== '') {
             $override['context_tokens'] = max(0, (int)$input['context_tokens']);
         }
