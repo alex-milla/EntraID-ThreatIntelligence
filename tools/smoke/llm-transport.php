@@ -131,6 +131,18 @@ try {
     check('sugerido: todos no-chat → el primero', llm_pick_suggested_model(['whisper-1', 'tts-1']) === 'whisper-1');
     check('sugerido: lista vacía', llm_pick_suggested_model([]) === '');
 
+    // Ventana de contexto conocida y la que publica el listado.
+    check('contexto conocido: Gemini', llm_known_context_window('gemini', 'gemini-2.5-flash') === 1048576);
+    check('contexto conocido: Claude', llm_known_context_window('anthropic', 'claude-sonnet-4') === 200000);
+    check('contexto conocido: GPT-4o', llm_known_context_window('openai', 'gpt-4o-mini') === 128000);
+    check('contexto conocido: GPT-4.1', llm_known_context_window('openai', 'gpt-4.1-mini') === 1047576);
+    check('contexto conocido: NVIDIA', llm_known_context_window('nvidia', 'meta/llama-3.3-70b-instruct') === 131072);
+    check('contexto conocido: Ollama local sin /props = 0', llm_known_context_window('ollama', 'llama3.1') === 0);
+    check('contexto del listado: context_length', llm_context_from_response(['data' => [['id' => 'm', 'context_length' => 32768]]], 'm') === 32768);
+    check('contexto del listado: vLLM max_model_len', llm_context_from_response(['data' => [['id' => 'm', 'max_model_len' => 4096]]]) === 4096);
+    check('contexto del listado: sin dato', llm_context_from_response(['data' => [['id' => 'm']]]) === 0);
+    check('modelos de Anthropic', in_array('https://api.anthropic.com/v1/models', llm_model_endpoints('https://api.anthropic.com'), true));
+
     // ============================================================
     // 6 - Clasificación de errores
     // ============================================================

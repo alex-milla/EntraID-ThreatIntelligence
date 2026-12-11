@@ -127,6 +127,10 @@ foreach ($flashData as $type => $msg):
             <input type="text" name="model" id="model-input" value="<?= e($editProfile['model'] ?? '') ?>" placeholder="mistral-large-latest / gpt-4o-mini" list="model-suggestions" autocomplete="off"
                    class="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface text-ink font-mono text-sm focus:ring-2 focus:ring-brand-500 outline-none">
             <datalist id="model-suggestions"></datalist>
+            <div id="model-picker" class="hidden mt-2">
+                <select id="model-picker-select" aria-label="Modelos del servidor"
+                        class="w-full px-3 py-2 rounded-lg border border-line-strong bg-input text-ink font-mono text-sm focus:ring-2 focus:ring-brand-500 outline-none"></select>
+            </div>
             <p class="text-xs text-ink-soft mt-1">El modelo debe ser válido para el proveedor elegido. Usa «Listar modelos» para copiar el identificador exacto que sirve el servidor.</p>
         </div>
         <div>
@@ -143,7 +147,7 @@ foreach ($flashData as $type => $msg):
                 <button type="button" onclick="useDetectedContext()" title="Leer la ventana real del servidor (GET /props)"
                         class="shrink-0 px-3 py-2 bg-muted hover:bg-surface-3 text-ink text-xs font-medium rounded-lg transition-colors">Detectar</button>
             </div>
-            <p class="text-xs text-ink-soft mt-1">0 = desconocida (se intenta leer de <code>/props</code>). Ej.: 4.096 en servidores pequeños.</p>
+            <p class="text-xs text-ink-soft mt-1">0 = desconocida (se intenta leer de <code>/props</code> o de la ventana conocida del modelo). Ej.: 4.096 en servidores pequeños.</p>
         </div>
     </div>
 
@@ -678,6 +682,32 @@ function fillModels(models, suggested) {
         o.value = m;
         list.appendChild(o);
     });
+
+    // Selector explícito: el <datalist> del navegador filtra por lo escrito en
+    // el input, así que con un modelo ya puesto "desaparecían" los demás.
+    var wrap = document.getElementById('model-picker');
+    var sel = document.getElementById('model-picker-select');
+    if (!wrap || !sel) return;
+    sel.innerHTML = '';
+    if (!models || !models.length) {
+        wrap.classList.add('hidden');
+        return;
+    }
+    var head = document.createElement('option');
+    head.value = '';
+    head.textContent = '— Elegir entre ' + models.length + ' modelos del servidor —';
+    sel.appendChild(head);
+    models.forEach(function(m) {
+        var o = document.createElement('option');
+        o.value = m;
+        o.textContent = m;
+        sel.appendChild(o);
+    });
+    sel.value = '';
+    sel.onchange = function() {
+        if (sel.value && input) { input.value = sel.value; }
+    };
+    wrap.classList.remove('hidden');
 }
 function startCveSyncFromAdmin(mode) {
     mode = mode || 'auto';
@@ -827,7 +857,7 @@ function listModelsForm() {
             }
             fillModels(res.models || [], res.suggested || '');
             var extra = (res.context > 0) ? ' Ventana de contexto: ' + Number(res.context).toLocaleString('es-ES') + ' tokens.' : '';
-            toast('Modelos del servidor: ' + (res.models || []).length + '. Se ha puesto el primero en el campo Modelo.' + extra, 'success');
+            toast('Modelos del servidor: ' + (res.models || []).length + '. Elige uno en el desplegable o en el campo Modelo.' + extra, 'success');
             done();
         })
         .catch(function() { toast('Error de conexión', 'error'); done(); });

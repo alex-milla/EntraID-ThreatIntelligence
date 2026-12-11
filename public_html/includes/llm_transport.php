@@ -228,6 +228,85 @@ if (!function_exists('llm_pick_suggested_model')) {
     }
 }
 
+if (!function_exists('llm_known_context_window')) {
+    /**
+     * Ventana de contexto conocida de un modelo.
+     *
+     * Los proveedores cloud no publican /props como llama.cpp: esto permite
+     * que «Detectar» rellene la ventana en Gemini, NVIDIA, OpenAI, Anthropic o
+     * Mistral en vez de dejarla a 0. 0 = no se conoce.
+     */
+    function llm_known_context_window(string $provider, string $model): int
+    {
+        $p = strtolower(trim($provider));
+        $m = strtolower(trim($model));
+
+        if (str_contains($m, 'gemini') || $p === 'gemini') {
+            return 1048576;
+        }
+        if (str_contains($m, 'claude') || $p === 'anthropic') {
+            return 200000;
+        }
+        if (str_contains($m, 'gpt-4.1')) {
+            return 1047576;
+        }
+        if (preg_match('#(^|[^a-z0-9])(o1|o3|o4|gpt-5)#', $m) === 1) {
+            return 200000;
+        }
+        if (str_contains($m, 'gpt-4o') || str_contains($m, 'gpt-4-turbo')) {
+            return 128000;
+        }
+        if ($p === 'openai' && $m !== '') {
+            return 128000;
+        }
+        if (str_contains($m, 'mistral') || str_contains($m, 'codestral')
+            || str_contains($m, 'mixtral') || $p === 'mistral') {
+            return 131072;
+        }
+        if ($p === 'nvidia' || $p === 'ollama_cloud' || $p === 'custom') {
+            // Familias habituales servidas por NIM: Llama 3.x, DeepSeek, Qwen,
+            // Nemotron, Gemma 3… todas en torno a 128k.
+            return 131072;
+        }
+        if ($p === 'ollama') {
+            // Servidor local: la ventana real la da /props; si no, un valor
+            // prudente para no prometer de más.
+            return 0;
+        }
+        return 0;
+    }
+}
+
+if (!function_exists('llm_context_from_response')) {
+    /**
+     * Ventana de contexto que publique un listado de modelos
+     * (`context_length`, `max_model_len`, `inputTokenLimit`…).
+     * Algunos servidores (vLLM, LiteLLM, proxies) la incluyen por modelo.
+     */
+    function llm_context_from_response(array $res, string $model = ''): int
+    {
+        $rows = $res['data'] ?? $res['models'] ?? [];
+        if (!is_array($rows)) {
+            return 0;
+        }
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $id = (string)($row['id'] ?? $row['name'] ?? $row['model'] ?? '');
+            if ($model !== '' && $id !== '' && $id !== $model) {
+                continue;
+            }
+            foreach (['context_length', 'max_model_len', 'inputTokenLimit', 'context_window', 'n_ctx'] as $field) {
+                if (isset($row[$field]) && is_numeric($row[$field]) && (int)$row[$field] > 0) {
+                    return (int)$row[$field];
+                }
+            }
+        }
+        return 0;
+    }
+}
+
 if (!function_exists('llm_err_is_not_found')) {
     /** ¿El error es un 404 (ruta o modelo inexistente)? */
     function llm_err_is_not_found(string $msg): bool

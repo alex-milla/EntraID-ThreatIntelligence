@@ -775,6 +775,7 @@ class Module_Llm extends BaseModule
             'mistral'      => 'https://api.mistral.ai',
             'gemini'       => 'https://generativelanguage.googleapis.com/v1beta/openai',
             'nvidia'       => 'https://integrate.api.nvidia.com/v1',
+            'anthropic'    => 'https://api.anthropic.com',
             default        => '',
         };
     }
@@ -790,8 +791,11 @@ class Module_Llm extends BaseModule
         $provider = (string)($cfg['provider'] ?? '');
         $isCloud = llm_is_cloud_host($host)
             || in_array($provider, ['openai', 'gemini', 'mistral', 'nvidia', 'ollama_cloud', 'anthropic', 'azure'], true);
+        // Ollama Cloud sí tiene la API nativa de Ollama: se conserva /api/tags.
+        $hostName = strtolower((string)(parse_url($host, PHP_URL_HOST) ?? ''));
+        $isOllamaCloud = $provider === 'ollama_cloud' || $hostName === 'ollama.com' || str_ends_with($hostName, '.ollama.com');
         $urls = llm_model_endpoints($host);
-        if ($isCloud) {
+        if ($isCloud && !$isOllamaCloud) {
             $urls = array_values(array_filter($urls, static fn(string $u): bool => !str_contains($u, '/api/tags')));
         }
         return $urls;
@@ -801,6 +805,23 @@ class Module_Llm extends BaseModule
     private function stopModelProbe(string $msg): bool
     {
         return in_array(llm_err_kind($msg), ['auth', 'forbidden', 'rate_limit', 'timeout'], true);
+    }
+
+    /**
+     * Ventana de contexto para mostrar/rellenar: la del servidor (/props),
+     * la que publique el listado de modelos o la conocida del modelo cloud.
+     */
+    private function resolveContextWindow(array $cfg, array $listResponse, string $model): int
+    {
+        $ctx = $this->serverContext($cfg);
+        if ($ctx > 0) {
+            return $ctx;
+        }
+        $ctx = llm_context_from_response($listResponse, $model);
+        if ($ctx > 0) {
+            return $ctx;
+        }
+        return llm_known_context_window((string)($cfg['provider'] ?? ''), $model);
     }
 
     /**
@@ -836,8 +857,8 @@ class Module_Llm extends BaseModule
         if ($provider === '') {
             return ['success' => false, 'error' => 'Falta seleccionar un proveedor.'];
         }
-        if (in_array($provider, ['anthropic', 'azure'], true)) {
-            return ['success' => false, 'error' => 'La verificación automática solo aplica a proveedores con listado de modelos (OpenAI-compatible y Ollama). Usa «Probar conexión».'];
+        if ($provider === 'azure') {
+            return ['success' => false, 'error' => 'La verificación automática solo aplica a proveedores con listado de modelos. Usa «Probar conexión».'];
         }
 
         $host = $this->providerHost($cfg);
@@ -859,8 +880,11 @@ class Module_Llm extends BaseModule
             }
             $models = llm_models_from_response($res);
             if ($models) {
-                $kind = str_contains($url, '/api/tags') ? 'API nativa de Ollama' : 'API compatible con OpenAI';
-                $context = $this->serverContext($cfg);
+                $suggested = llm_pick_suggested_model($models, $provider);
+                $kind = str_contains($url, '/api/tags')
+                    ? 'API nativa de Ollama'
+                    : ($provider === 'anthropic' ? 'API nativa de Anthropic' : 'API compatible con OpenAI');
+                $context = $this->resolveContextWindow($cfg, $res, $suggested);
                 return [
                     'success'  => true,
                     'message'  => 'Conexión correcta. Endpoint detectado: ' . $url . ' (' . $kind . '). Modelos disponibles: ' . count($models) . '.'
@@ -912,12 +936,13 @@ class Module_Llm extends BaseModule
             }
             $models = llm_models_from_response($res);
             if ($models) {
+                $suggested = llm_pick_suggested_model($models, $provider);
                 return [
                     'success'   => true,
                     'models'    => $models,
                     'endpoint'  => $url,
-                    'suggested' => llm_pick_suggested_model($models, $provider),
-                    'context'   => $this->serverContext($cfg),
+                    'suggested' => $suggested,
+                    'context'   => $this->resolveContextWindow($cfg, $res, $suggested),
                 ];
             }
             $errors[] = $url . ' → respuesta sin modelos';
@@ -1336,8 +1361,16 @@ class Module_Llm extends BaseModule
     private function httpGet(string $url, string $apiKey = '', int $timeout = 30): array
     {
         $headers = ['Accept: application/json'];
+        $hostName = strtolower((string)(parse_url($url, PHP_URL_HOST) ?? ''));
+        $isAnthropic = $hostName === 'api.anthropic.com' || str_ends_with($hostName, '.anthropic.com');
         if ($apiKey !== '') {
-            $headers[] = 'Authorization: Bearer ' . $apiKey;
+            if ($isAnthropic) {
+                // La API de Anthropic no usa Bearer.
+                $headers[] = 'x-api-key: ' . $apiKey;
+                $headers[] = 'anthropic-version: 2023-06-01';
+            } else {
+                $headers[] = 'Authorization: Bearer ' . $apiKey;
+            }
         }
 
         if (!function_exists('curl_init')) {
