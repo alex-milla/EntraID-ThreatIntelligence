@@ -170,9 +170,9 @@ foreach ($flashData as $type => $msg):
 
     <div class="flex items-center gap-3 pt-2 border-t border-line-subtle">
         <button type="submit" class="btn">Guardar perfil</button>
-        <button type="button" onclick="testForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Probar conexión</button>
-        <button type="button" onclick="listModelsForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Listar modelos</button>
-        <button type="button" onclick="verifyForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Verificar clave</button>
+        <button type="button" id="btn-test-conn" onclick="testForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Probar conexión</button>
+        <button type="button" id="btn-list-models" onclick="listModelsForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Listar modelos</button>
+        <button type="button" id="btn-verify-key" onclick="verifyForm()" class="px-4 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Verificar clave</button>
         <?php if ($editId): ?>
             <a href="<?= base_url('admin/apis') ?>" class="text-sm text-ink-muted hover:underline">Cancelar edición</a>
         <?php endif; ?>
@@ -798,28 +798,46 @@ function useDetectedContext() {
         })
         .catch(function () { toast('Error de conexión', 'error'); });
 }
+// Estado de un botón mientras dura la petición: evita dobles clics y
+// peticiones en cola (y deja claro que algo está pasando).
+function busyStart(id, label) {
+    var btn = document.getElementById(id);
+    if (!btn || btn.disabled) { return null; }
+    var original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    return function () { btn.disabled = false; btn.textContent = original; };
+}
 function testForm() {
+    var done = busyStart('btn-test-conn', 'Probando…');
+    if (!done) return;
     api('POST', '<?= base_url('admin/apis/test') ?>', formPayload())
-        .then(function(res) { toast(res.success ? (res.message || 'OK') : ('Error: ' + (res.error || 'desconocido')), res.success ? 'success' : 'error'); })
-        .catch(function() { toast('Error de conexión', 'error'); });
+        .then(function(res) { toast(res.success ? (res.message || 'OK') : ('Error: ' + (res.error || 'desconocido')), res.success ? 'success' : 'error'); done(); })
+        .catch(function() { toast('Error de conexión', 'error'); done(); });
 }
 function listModelsForm() {
+    var done = busyStart('btn-list-models', 'Listando…');
+    if (!done) return;
     api('POST', '<?= base_url('admin/apis/models') ?>', formPayload())
         .then(function(res) {
             if (!res || !res.success) {
                 toast((res && res.error) ? res.error : 'No se pudieron listar los modelos', 'error');
+                done();
                 return;
             }
             fillModels(res.models || [], res.suggested || '');
             var extra = (res.context > 0) ? ' Ventana de contexto: ' + Number(res.context).toLocaleString('es-ES') + ' tokens.' : '';
             toast('Modelos del servidor: ' + (res.models || []).length + '. Se ha puesto el primero en el campo Modelo.' + extra, 'success');
+            done();
         })
-        .catch(function() { toast('Error de conexión', 'error'); });
+        .catch(function() { toast('Error de conexión', 'error'); done(); });
 }
 function verifyForm() {
+    var done = busyStart('btn-verify-key', 'Verificando…');
+    if (!done) return;
     api('POST', '<?= base_url('admin/apis/verify') ?>', formPayload())
-        .then(function(res) { toast(res.success ? (res.message || 'OK') : ('Error: ' + (res.error || 'desconocido')), res.success ? 'success' : 'error'); })
-        .catch(function() { toast('Error de conexión', 'error'); });
+        .then(function(res) { toast(res.success ? (res.message || 'OK') : ('Error: ' + (res.error || 'desconocido')), res.success ? 'success' : 'error'); done(); })
+        .catch(function() { toast('Error de conexión', 'error'); done(); });
 }
 
 (function() {

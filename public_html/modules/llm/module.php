@@ -151,6 +151,7 @@ class Module_Llm extends BaseModule
                 // Con modelos pequeños (3B) o razonadores cloud (Gemini 2.5,
                 // NIM, o-series) el razonamiento es contraproducente.
                 $exhausted = $split['content'] === ''
+                    && empty($options['allow_length_empty'])
                     && ($thinking !== '' || (string)($res['finish_reason'] ?? '') === 'length');
                 if ($exhausted) {
                     $retryOptions = $options;
@@ -476,6 +477,9 @@ class Module_Llm extends BaseModule
      */
     public function testConnection(array $override = []): array
     {
+        // No bloquear la sesión mientras el proveedor responde: una prueba de
+        // 20 s no debe congelar el resto del portal.
+        release_session_lock();
         $cfg = array_merge($this->cfg(), $override);
         if (empty($cfg['provider'])) {
             return ['success' => false, 'error' => 'Falta seleccionar un proveedor'];
@@ -484,7 +488,15 @@ class Module_Llm extends BaseModule
             return ['success' => false, 'error' => 'Falta la API key'];
         }
         try {
-            $res = $this->dispatch($cfg, 'Eres un asistente.', 'ping', ['max_tokens' => 256, 'think' => false]);
+            // Ping corto: 200 con `choices` ya valida URL, clave y modelo. Un
+            // modelo razonador puede gastar los 16 tokens pensando y parar en
+            // finish_reason=length: eso también demuestra que la conexión va.
+            $res = $this->dispatch($cfg, 'Eres un asistente.', 'ping', [
+                'max_tokens' => 16,
+                'think' => false,
+                'timeout' => 20,
+                'allow_length_empty' => true,
+            ]);
             if (!empty($res['success'])) {
                 return ['success' => true, 'message' => 'Conexión correcta con ' . $cfg['provider'] . ' (' . ($res['model'] ?? $cfg['model']) . ')'];
             }
@@ -523,8 +535,11 @@ class Module_Llm extends BaseModule
         $isCloud = llm_is_cloud_host($base)
             || in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia', 'azure', 'anthropic'], true);
 
-        // Sin modelo configurado: se pregunta cuál sirve el servidor.
-        if ($model === '' && ($apiUrl !== '' || $isCloud)) {
+        // Sin modelo configurado: se pregunta cuál sirve el servidor. En los
+        // proveedores con modelo por defecto de fábrica no hace falta una
+        // petición extra a /models (que en cloud es lenta y lista cientos).
+        $hasDefaultModel = in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia'], true);
+        if ($model === '' && !$hasDefaultModel && ($apiUrl !== '' || $isCloud)) {
             $model = $this->firstModel($cfg, $base);
         }
         if ($model === '') {
@@ -653,8 +668,12 @@ class Module_Llm extends BaseModule
         $reasoning = trim((string)($message['reasoning_content'] ?? $message['reasoning'] ?? ''));
 
         // Sin texto y sin razonamiento no hay nada que devolver; con
-        // finish_reason=length el motivo es que agotó la salida.
+        // finish_reason=length el motivo es que agotó la salida. En una prueba
+        // de conexión (allow_length_empty) un 200 con choices ya es suficiente.
         if (trim($content) === '' && $reasoning === '') {
+            if ($finish === 'length' && !empty($options['allow_length_empty'])) {
+                return ['success' => true, 'content' => '', 'model' => $model, 'finish_reason' => $finish];
+            }
             throw new RuntimeException(
                 $finish === 'length'
                     ? 'El modelo agotó la salida (finish_reason=length) sin devolver contenido (' . $url . ')'
@@ -761,6 +780,30 @@ class Module_Llm extends BaseModule
     }
 
     /**
+     * Endpoints de listado razonables para el perfil. En cloud no se prueba
+     * la API nativa de Ollama (/api/tags): no existe allí y solo añade espera.
+     *
+     * @return string[]
+     */
+    private function modelEndpointsFor(array $cfg, string $host): array
+    {
+        $provider = (string)($cfg['provider'] ?? '');
+        $isCloud = llm_is_cloud_host($host)
+            || in_array($provider, ['openai', 'gemini', 'mistral', 'nvidia', 'ollama_cloud', 'anthropic', 'azure'], true);
+        $urls = llm_model_endpoints($host);
+        if ($isCloud) {
+            $urls = array_values(array_filter($urls, static fn(string $u): bool => !str_contains($u, '/api/tags')));
+        }
+        return $urls;
+    }
+
+    /** ¿Un fallo del listado hace inútil probar más rutas? */
+    private function stopModelProbe(string $msg): bool
+    {
+        return in_array(llm_err_kind($msg), ['auth', 'forbidden', 'rate_limit', 'timeout'], true);
+    }
+
+    /**
      * Primer modelo que publica el servidor ('' si no se puede averiguar).
      * Prueba /v1/models (OpenAI) y /api/tags (Ollama nativo).
      */
@@ -769,7 +812,7 @@ class Module_Llm extends BaseModule
         $key = trim((string)($cfg['api_key'] ?? ''));
         foreach (llm_model_endpoints($url) as $endpoint) {
             try {
-                $models = llm_models_from_response($this->httpGet($endpoint, $key));
+                $models = llm_models_from_response($this->httpGet($endpoint, $key, 15));
             } catch (Throwable $e) {
                 continue;
             }
@@ -786,6 +829,8 @@ class Module_Llm extends BaseModule
      */
     public function verifyOllama(array $cfg = []): array
     {
+        // Liberar la sesión: el listado puede tardar y no debe bloquear el portal.
+        release_session_lock();
         $cfg = array_merge($this->cfg(), $cfg);
         $provider = (string)($cfg['provider'] ?? '');
         if ($provider === '') {
@@ -802,11 +847,14 @@ class Module_Llm extends BaseModule
 
         $errors = [];
         $key = trim((string)($cfg['api_key'] ?? ''));
-        foreach (llm_model_endpoints($host) as $url) {
+        foreach ($this->modelEndpointsFor($cfg, $host) as $url) {
             try {
-                $res = $this->httpGet($url, $key);
+                $res = $this->httpGet($url, $key, 15);
             } catch (Throwable $e) {
                 $errors[] = $this->friendlyError($e->getMessage(), $cfg);
+                if ($this->stopModelProbe($e->getMessage())) {
+                    break;
+                }
                 continue;
             }
             $models = llm_models_from_response($res);
@@ -834,6 +882,8 @@ class Module_Llm extends BaseModule
      */
     public function listModels(array $cfg = []): array
     {
+        // Liberar la sesión: el listado puede tardar y no debe bloquear el portal.
+        release_session_lock();
         $cfg = array_merge($this->cfg(), $cfg);
         $provider = (string)($cfg['provider'] ?? '');
         if ($provider === '') {
@@ -850,11 +900,14 @@ class Module_Llm extends BaseModule
 
         $errors = [];
         $key = trim((string)($cfg['api_key'] ?? ''));
-        foreach (llm_model_endpoints($host) as $url) {
+        foreach ($this->modelEndpointsFor($cfg, $host) as $url) {
             try {
-                $res = $this->httpGet($url, $key);
+                $res = $this->httpGet($url, $key, 15);
             } catch (Throwable $e) {
                 $errors[] = $url . ' → ' . $this->friendlyError($e->getMessage(), $cfg);
+                if ($this->stopModelProbe($e->getMessage())) {
+                    break;
+                }
                 continue;
             }
             $models = llm_models_from_response($res);
@@ -1215,9 +1268,20 @@ class Module_Llm extends BaseModule
                 CURLOPT_POSTFIELDS     => $body,
                 CURLOPT_HTTPHEADER     => $headers,
                 CURLOPT_TIMEOUT        => max(10, $timeout),
+                // La conexión no debe comerse todo el timeout (IPv6 sin salida,
+                // DNS lento): el cuerpo puede seguir esperando.
+                CURLOPT_CONNECTTIMEOUT => 10,
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_SSL_VERIFYHOST => 2,
             ]);
+            // En hosts cloud, forzar IPv4 evita los 15-20 s de fallback desde IPv6.
+            if (defined('CURL_IPRESOLVE_V4') && llm_is_cloud_host($url)) {
+                try {
+                    curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+                } catch (Throwable $e) {
+                    // libcurl antiguo del hosting: se queda el comportamiento normal.
+                }
+            }
             $response = curl_exec($ch);
             $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
             $error = curl_error($ch);
@@ -1309,12 +1373,20 @@ class Module_Llm extends BaseModule
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT        => max(3, $timeout),
+            CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_MAXREDIRS      => 5,
             CURLOPT_HTTPHEADER     => $headers,
         ]);
+        if (defined('CURL_IPRESOLVE_V4') && llm_is_cloud_host($url)) {
+            try {
+                curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            } catch (Throwable $e) {
+                // libcurl antiguo del hosting: se queda el comportamiento normal.
+            }
+        }
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);

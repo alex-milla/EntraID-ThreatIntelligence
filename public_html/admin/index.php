@@ -906,24 +906,20 @@ class AdminController
         $cve = CveClient::config();
         $cve['nvd_key_set'] = setting_get('cve_nvd_api_key', CVE_NVD_API_KEY) !== '';
         $cveState = null;
-        $cveCounts = ['catalog' => 0, 'kev' => 0, 'epss' => 0, 'software' => 0, 'groups' => 0, 'matches' => 0];
         $cveError = null;
         try {
             $cveState = CveDatabase::fetchOne("SELECT * FROM cve_sync_state WHERE id = 1");
             if (is_array($cveState)) {
                 unset($cveState['token'], $cveState['base_url']);
             }
-            $cveCounts = [
-                'catalog'  => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_catalog")['c'] ?? 0),
-                'kev'      => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_kev")['c'] ?? 0),
-                'epss'     => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_epss")['c'] ?? 0),
-                'software' => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM software_watchlist")['c'] ?? 0),
-                'groups'   => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM software_groups")['c'] ?? 0),
-                'matches'  => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_watchlist_match")['c'] ?? 0),
-            ];
         } catch (Throwable $e) {
             $cveError = $e->getMessage();
         }
+
+        // Contadores pesados (COUNT(*) sobre catálogos grandes): con caché corta
+        // para que «Editar»/«Guardar perfil» no paguen un recuento de portada.
+        $apiPanelCounts = self::apiPanelCounts();
+        $cveCounts = $apiPanelCounts['cve'];
 
         // Log visible de sincronización (errores y cierres) + tamaño efectivo.
         $cveLog = [];
@@ -957,16 +953,10 @@ class AdminController
             'last_full'    => '',
         ];
         if ($threatfox['db_exists']) {
-            try {
-                $threatfoxStore = new ThreatfoxStore();
-                $threatfoxIngests = $threatfoxStore->lastIngests();
-                $threatfox['total'] = $threatfoxStore->count();
-                $threatfox['size'] = (int)@filesize((string)THREATFOX_DB_PATH);
-                $threatfox['last_daily'] = (string)($threatfoxIngests['daily']['finished_at'] ?? '');
-                $threatfox['last_full'] = (string)($threatfoxIngests['full']['finished_at'] ?? '');
-            } catch (Throwable $e) {
-                // El panel sigue funcionando aunque la base local no responda.
-            }
+            $threatfox['size'] = (int)@filesize((string)THREATFOX_DB_PATH);
+            $threatfox['total'] = (int)($apiPanelCounts['threatfox']['total'] ?? 0);
+            $threatfox['last_daily'] = (string)($apiPanelCounts['threatfox']['last_daily'] ?? '');
+            $threatfox['last_full'] = (string)($apiPanelCounts['threatfox']['last_full'] ?? '');
         }
 
         // Informe automático desde Defender (Fase C).
@@ -992,6 +982,64 @@ class AdminController
         require VIEWS_PATH . '/layout/sidebar.php';
         require VIEWS_PATH . '/admin/apis.php';
         require VIEWS_PATH . '/layout/footer.php';
+    }
+
+    /**
+     * Contadores del panel de APIs con caché corta (60 s).
+     *
+     * COUNT(*) sobre cve.sqlite (catálogo/EPSS de cientos de miles de filas
+     * WITHOUT ROWID) y sobre threatfox.sqlite se ejecutaba en CADA carga del
+     * panel: editar o guardar un perfil de IA tardaba por un recuento de portada.
+     *
+     * @return array{cve: array<string,int>, threatfox: array{total:int,last_daily:string,last_full:string}, at:int}
+     */
+    private static function apiPanelCounts(): array
+    {
+        $dir = defined('CACHE_PATH') ? CACHE_PATH : (STORAGE_PATH . '/cache');
+        $file = rtrim($dir, '/\\') . '/admin_api_counts.json';
+
+        if (is_file($file) && (time() - (int)@filemtime($file)) < 60) {
+            $cached = json_decode((string)@file_get_contents($file), true);
+            if (is_array($cached) && isset($cached['cve'], $cached['threatfox'])) {
+                return $cached;
+            }
+        }
+
+        $cve = ['catalog' => 0, 'kev' => 0, 'epss' => 0, 'software' => 0, 'groups' => 0, 'matches' => 0];
+        try {
+            $cve = [
+                'catalog'  => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_catalog")['c'] ?? 0),
+                'kev'      => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_kev")['c'] ?? 0),
+                'epss'     => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_epss")['c'] ?? 0),
+                'software' => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM software_watchlist")['c'] ?? 0),
+                'groups'   => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM software_groups")['c'] ?? 0),
+                'matches'  => (int)(CveDatabase::fetchOne("SELECT COUNT(*) AS c FROM cve_watchlist_match")['c'] ?? 0),
+            ];
+        } catch (Throwable $e) {
+            // El panel sigue funcionando con ceros.
+        }
+
+        $threatfox = ['total' => 0, 'last_daily' => '', 'last_full' => ''];
+        if (is_file((string)THREATFOX_DB_PATH)) {
+            try {
+                $store = new ThreatfoxStore();
+                $ingests = $store->lastIngests();
+                $threatfox = [
+                    'total'      => $store->count(),
+                    'last_daily' => (string)($ingests['daily']['finished_at'] ?? ''),
+                    'last_full'  => (string)($ingests['full']['finished_at'] ?? ''),
+                ];
+            } catch (Throwable $e) {
+                // La base local puede no responder: el panel no se rompe.
+            }
+        }
+
+        $data = ['cve' => $cve, 'threatfox' => $threatfox, 'at' => time()];
+        if (!is_dir(dirname($file))) {
+            @mkdir(dirname($file), 0750, true);
+        }
+        @file_put_contents($file, json_encode($data));
+        return $data;
     }
 
     /**
