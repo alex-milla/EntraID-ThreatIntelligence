@@ -87,6 +87,17 @@ $db->exec("CREATE TABLE mfa_recovery_codes (
     used_at TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 )");
+$db->exec("CREATE TABLE trusted_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL,
+    last_used_at TEXT,
+    last_ip TEXT,
+    user_agent TEXT,
+    revoked_at TEXT
+)");
 
 Mfa::storeRecoveryCodes(1, $codes, $db);
 check('10 códigos guardados', Mfa::recoveryCodesRemaining(1, $db) === 10);
@@ -118,6 +129,32 @@ check('disable() limpia el secreto', Mfa::secretFor(1, $db) === '');
 check('cookie de dispositivo', TrustedDevice::COOKIE === 'eiti_device');
 check('token hasheado a 64 hex', (bool)preg_match('/^[a-f0-9]{64}$/', TrustedDevice::hash('token')));
 check('hashes distintos', TrustedDevice::hash('a') !== TrustedDevice::hash('b'));
+
+$token = TrustedDevice::create(1, '127.0.0.1', 'test-agent', 30, $db);
+check('token de equipo: 64 hex', (bool)preg_match('/^[a-f0-9]{64}$/', $token), $token);
+$storedToken = (string)$db->query("SELECT token_hash FROM trusted_devices ORDER BY id DESC LIMIT 1")->fetchColumn();
+check('en BD solo el hash', $storedToken === TrustedDevice::hash($token) && $storedToken !== $token);
+
+$_COOKIE[TrustedDevice::COOKIE] = $token;
+$current = TrustedDevice::current($db);
+check('current() reconoce la cookie', $current !== null && (int)$current['user_id'] === 1);
+
+$rotated = TrustedDevice::rotate((int)$current['id'], '127.0.0.1', 'test-agent', $db);
+check('el token viejo deja de valer', TrustedDevice::verify($token, $db) === null);
+check('el token rotado vale', TrustedDevice::verify($rotated, $db) !== null);
+$_COOKIE[TrustedDevice::COOKIE] = $rotated;
+check('current() lee el token rotado', TrustedDevice::current($db) !== null);
+
+TrustedDevice::revoke((int)$current['id'], 1, $db);
+check('revocado no vale', TrustedDevice::verify($rotated, $db) === null);
+
+$token2 = TrustedDevice::create(1, '127.0.0.1', 'test-agent', 30, $db);
+TrustedDevice::revokeAll(1, $db);
+check('revokeAll invalida todo', TrustedDevice::verify($token2, $db) === null);
+check('listForUser vacío tras revocar', TrustedDevice::listForUser(1, $db) === []);
+
+unset($_COOKIE[TrustedDevice::COOKIE]);
+check('sin cookie current() = null', TrustedDevice::current($db) === null);
 
 // --- Resultado -----------------------------------------------------------
 echo "\n{$total} comprobaciones, " . ($fail === 0 ? 'todo OK' : "{$fail} fallos") . "\n";

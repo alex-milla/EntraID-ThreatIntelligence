@@ -257,9 +257,13 @@ class Auth
 
     /**
      * Requiere autenticación (redirige a login si no hay sesión).
+     * Si hay un equipo de confianza válido, reabre la sesión automáticamente.
      */
     public static function require(): void
     {
+        if (!self::check()) {
+            self::restoreTrustedDevice();
+        }
         if (!self::check()) {
             // Peticiones AJAX: responder JSON (una redirección HTML rompe fetch()).
             if (is_ajax() || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')) {
@@ -269,6 +273,58 @@ class Auth
             set_old_input(['username' => $_POST['username'] ?? '']);
             redirect(base_url('admin/login'));
         }
+    }
+
+    /**
+     * Reabre la sesión desde la cookie de equipo de confianza (30 días).
+     * Solo en peticiones de navegación GET/HEAD: un POST caducado conserva el
+     * flujo actual (redirige al login) para no perder la validación CSRF.
+     */
+    private static function restoreTrustedDevice(): void
+    {
+        if (PHP_SAPI === 'cli'
+            || !in_array((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'), ['GET', 'HEAD'], true)) {
+            return;
+        }
+        $device = TrustedDevice::current();
+        if ($device === null) {
+            if (!empty($_COOKIE[TrustedDevice::COOKIE])) {
+                TrustedDevice::clearCookie();
+            }
+            return;
+        }
+
+        $user = Database::fetchOne(
+            "SELECT id, username, email, display_name, role, must_change_password
+             FROM users WHERE id = ? LIMIT 1",
+            [(int)$device['user_id']]
+        );
+        if (!$user) {
+            TrustedDevice::revoke((int)$device['id'], (int)$device['user_id']);
+            TrustedDevice::clearCookie();
+            return;
+        }
+
+        // Rotación: el token anterior deja de valer en cuanto se usa.
+        $rotated = TrustedDevice::rotate(
+            (int)$device['id'],
+            self::clientIp(),
+            (string)($_SERVER['HTTP_USER_AGENT'] ?? '')
+        );
+        TrustedDevice::setCookie($rotated);
+
+        // No arrastrar estado de un login a medias a la sesión reabierta.
+        unset(
+            $_SESSION['mfa_pending_user_id'],
+            $_SESSION['mfa_attempts'],
+            $_SESSION['mfa_remember_device'],
+            $_SESSION['mfa_setup_secret'],
+            $_SESSION['mfa_setup_user_id'],
+            $_SESSION['mfa_recovery_codes_once'],
+            $_SESSION['old_input']
+        );
+
+        self::completeLogin($user, 'trusted_device');
     }
 
     /**

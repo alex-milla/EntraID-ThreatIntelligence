@@ -93,6 +93,13 @@ final class TrustedDevice
         return $row ?: null;
     }
 
+    /** Dispositivo de la cookie actual, o null si no hay/no vale. */
+    public static function current(?PDO $db = null): ?array
+    {
+        $token = (string)($_COOKIE[self::COOKIE] ?? '');
+        return $token === '' ? null : self::verify($token, $db);
+    }
+
     /** Reemplaza el token por uno nuevo (el viejo deja de valer). */
     public static function rotate(int $deviceId, string $ip = '', string $ua = '', ?PDO $db = null): string
     {

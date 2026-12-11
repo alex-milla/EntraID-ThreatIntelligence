@@ -124,10 +124,16 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
                 <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="••••••••">
             </div>
 
+            <?php if (empty($deviceTrusted)): ?>
             <label class="flex items-center gap-2 text-sm text-ink-muted mb-4">
                 <input type="checkbox" name="remember_device" value="1">
-                Recordar este equipo 30 días (omite el código MFA)
+                Mantener la sesión iniciada en este equipo 30 días
             </label>
+            <?php else: ?>
+            <p class="text-xs text-ink-soft mb-4">
+                Este equipo ya es de confianza: no se pedirá el código MFA en los próximos accesos.
+            </p>
+            <?php endif; ?>
 
             <button type="submit" class="btn w-full">
                 <i class="material-icons icon-16" aria-hidden="true">login</i>

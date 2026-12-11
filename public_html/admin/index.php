@@ -69,6 +69,7 @@ class AdminController
         $error = flash('error');
         $ip = Auth::clientIp();
         $ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+        $deviceTrusted = TrustedDevice::current() !== null;
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Csrf::validateOrFail();
@@ -166,6 +167,9 @@ class AdminController
             }
 
             Auth::completeLogin($user, $deviceSkipped ? 'trusted_device' : 'password');
+            if (!$deviceSkipped && !empty($_POST['remember_device'])) {
+                TrustedDevice::setCookie(TrustedDevice::create((int)$user['id'], $ip, $ua));
+            }
             Auth::afterLogin($user);
         }
 
@@ -175,6 +179,7 @@ class AdminController
             'old'        => old_input(),
             'webauthn'   => WebAuthn::enabled(),
             'mfaPending' => (int)($_SESSION['mfa_pending_user_id'] ?? 0) > 0,
+            'deviceTrusted' => $deviceTrusted,
         ];
         extract($data);
         require VIEWS_PATH . '/admin/login.php';
