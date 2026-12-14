@@ -351,7 +351,9 @@ if (!function_exists('llm_err_is_unavailable')) {
         if ((bool)preg_match('/\(\s*503\s*\)|\bhttp\s*503\b|\b503\b/i', $msg)) {
             return true;
         }
-        return str_contains($low, 'loading') || str_contains($low, 'unavailable') || str_contains($low, 'overloaded');
+        return str_contains($low, 'loading') || str_contains($low, 'unavailable')
+            || str_contains($low, 'overloaded') || str_contains($low, 'degraded function')
+            || str_contains($low, 'function cannot be invoked');
     }
 }
 

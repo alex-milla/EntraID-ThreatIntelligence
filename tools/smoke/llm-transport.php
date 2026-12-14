@@ -162,6 +162,8 @@ try {
     check('404 de ruta sigue sin ser modelo', !llm_err_is_model_error('LLM API Error (404): File Not Found'));
     check('503 se detecta', llm_err_is_unavailable('LLM API Error (503): Loading model'));
     check('503 en texto', llm_err_is_unavailable('server is loading the model'));
+    check('modelo degradado (NVIDIA) se detecta como no disponible', llm_err_is_unavailable("LLM API Error (400): Function id '9fd8dea3-511e-4771-bafb-e6f207d11cc8': DEGRADED function cannot be invoked"));
+    check('modelo degradado clasifica unavailable', llm_err_kind("LLM API Error (400): Function id 'x': DEGRADED function cannot be invoked") === 'unavailable');
     check('timeout se detecta', llm_err_is_timeout('Error cURL: Operation timed out after 120000 milliseconds'));
     check('timeout en castellano no aplica', !llm_err_is_timeout('Ruta inexistente (404)'));
     check('401 no es not_found', !llm_err_is_not_found('LLM API Error (401): unauthorized: Invalid API Key'));

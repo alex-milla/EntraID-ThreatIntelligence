@@ -300,6 +300,10 @@ class Module_Llm extends BaseModule
         if (llm_err_is_context_overflow($msg)) {
             return $this->contextOverflowMessage($msg, $cfg);
         }
+        if (str_contains($low, 'degraded function') || str_contains($low, 'function cannot be invoked')) {
+            return 'El modelo «' . ($model !== '' ? $model : '(vacío)') . '» está degradado temporalmente en ' . $who
+                 . ' y no acepta peticiones. Elige otro modelo en Admin → APIs o inténtalo más tarde.';
+        }
         if (llm_err_is_model_error($msg)) {
             return 'El modelo «' . ($model !== '' ? $model : '(vacío)') . '» no existe en ' . $who
                  . '. Usa «Listar modelos» en Admin → APIs para copiar el identificador exacto que sirve el servidor.';
