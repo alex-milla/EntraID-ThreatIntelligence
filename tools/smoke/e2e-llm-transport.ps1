@@ -228,6 +228,26 @@ try {
     Check 'E2E think: marca el reintento' ($rThink.retried_without_thinking -eq $true)
 
     # ============================================================
+    # 6 ter - Meta Muse: payload propio (max_completion_tokens, esfuerzo)
+    # ============================================================
+    $pMeta = Probe @('profile-create', 'meta', $fakeBase, $fakeModel, $fakeKey)
+    $profiles += [int]$pMeta.id
+    $metaBody = @{ prompt = 'ping meta'; profile_id = [int]$pMeta.id; options = @{ think = $false } } | ConvertTo-Json -Compress
+    $metaHttp = Invoke-WebRequest -Uri "$base/index.php/modules/llm/chat" -Method POST -WebSession $ws `
+        -Headers $headers -ContentType 'application/json' -Body $metaBody `
+        -UseBasicParsing -TimeoutSec 150
+    $rm = $metaHttp.Content | ConvertFrom-Json
+    Check 'E2E Muse: chat OK' ($rm.success -eq $true) ($rm.error)
+
+    $logMeta = Get-Content $fakeLog
+    $metaReq = @($logMeta | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.path -eq '/v1/chat/completions' }) | Select-Object -Last 1
+    Check 'E2E Muse: usa max_completion_tokens' ([int]$metaReq.max_completion_tokens -gt 0) "v=$($metaReq.max_completion_tokens)"
+    Check 'E2E Muse: no manda max_tokens' ($null -eq $metaReq.max_tokens) "v=$($metaReq.max_tokens)"
+    Check 'E2E Muse: reasoning_effort low con think=false' ($metaReq.reasoning_effort -eq 'low') "v=$($metaReq.reasoning_effort)"
+    Check 'E2E Muse: sin temperature' ($null -eq $metaReq.temperature) "v=$($metaReq.temperature)"
+    Check 'E2E Muse: sin chat_template_kwargs' ($null -eq $metaReq.chat_template_kwargs)
+
+    # ============================================================
     # 7 - Ollama nativo intacto (el LLM falso de los otros E2E)
     # ============================================================
     $nativePort = $fakePort + 1

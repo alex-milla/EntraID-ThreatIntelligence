@@ -49,6 +49,7 @@ try {
         'gemini raíz'         => ['https://generativelanguage.googleapis.com', ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions']],
         'gemini /v1beta'      => ['https://generativelanguage.googleapis.com/v1beta/', ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions']],
         'nvidia /v1'          => ['https://integrate.api.nvidia.com/v1', ['https://integrate.api.nvidia.com/v1/chat/completions']],
+        'meta /v1'            => ['https://api.meta.ai/v1', ['https://api.meta.ai/v1/chat/completions']],
     ];
     foreach ($cases as $label => $pair) {
         $got = llm_openai_endpoints($pair[0]);
@@ -137,6 +138,7 @@ try {
     check('contexto conocido: GPT-4o', llm_known_context_window('openai', 'gpt-4o-mini') === 128000);
     check('contexto conocido: GPT-4.1', llm_known_context_window('openai', 'gpt-4.1-mini') === 1047576);
     check('contexto conocido: NVIDIA', llm_known_context_window('nvidia', 'meta/llama-3.3-70b-instruct') === 131072);
+    check('contexto conocido: Muse', llm_known_context_window('meta', 'muse-spark-1.3') === 1048576);
     check('contexto conocido: Ollama local sin /props = 0', llm_known_context_window('ollama', 'llama3.1') === 0);
     check('contexto del listado: context_length', llm_context_from_response(['data' => [['id' => 'm', 'context_length' => 32768]]], 'm') === 32768);
     check('contexto del listado: vLLM max_model_len', llm_context_from_response(['data' => [['id' => 'm', 'max_model_len' => 4096]]]) === 4096);
@@ -410,6 +412,7 @@ try {
     check('cloud: api.openai.com', llm_is_cloud_host('https://api.openai.com/v1'));
     check('cloud: ollama.com', llm_is_cloud_host('https://ollama.com'));
     check('cloud: NVIDIA NIM', llm_is_cloud_host('https://integrate.api.nvidia.com/v1'));
+    check('cloud: Meta Muse', llm_is_cloud_host('https://api.meta.ai/v1'));
     check('cloud: Gemini', llm_is_cloud_host('https://generativelanguage.googleapis.com/v1beta/openai'));
     check('cloud: localhost no', !llm_is_cloud_host('http://localhost:11434'));
     check('cloud: IP privada no', !llm_is_cloud_host('http://10.0.0.198:8080/v1'));

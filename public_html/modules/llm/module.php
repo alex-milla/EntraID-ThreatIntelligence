@@ -188,6 +188,15 @@ class Module_Llm extends BaseModule
                             . 'Sube el límite de salida del perfil, baja el razonamiento del modelo '
                             . '(think: false) o usa un modelo sin razonamiento.',
                     ];
+                } elseif ($split['content'] === '' && empty($options['allow_length_empty'])
+                    && (string)($res['finish_reason'] ?? '') === 'length') {
+                    // Sin razonamiento visible (Meta lo redacta) pero cortado por
+                    // longitud: un éxito vacío sería mentira.
+                    $res = [
+                        'success' => false,
+                        'error'   => 'El modelo agotó la salida sin llegar a responder (finish_reason=length). '
+                            . 'Sube el límite de salida del perfil o baja el esfuerzo de razonamiento del modelo.',
+                    ];
                 } else {
                     $res['content'] = $split['content'];
                     // HTML renderizado (Markdown seguro) para pintarlo como los artículos
@@ -368,7 +377,7 @@ class Module_Llm extends BaseModule
     {
         // Los proveedores cloud no publican /props: no se les molesta.
         $provider = (string)($cfg['provider'] ?? '');
-        if (in_array($provider, ['openai', 'anthropic', 'azure', 'gemini', 'mistral', 'nvidia', 'ollama_cloud'], true)) {
+        if (in_array($provider, ['openai', 'anthropic', 'azure', 'gemini', 'mistral', 'nvidia', 'meta', 'ollama_cloud'], true)) {
             return 0;
         }
 
@@ -463,6 +472,7 @@ class Module_Llm extends BaseModule
             // Compatibles con la API de chat/completions de OpenAI
             'openai', 'custom', 'gemini', 'mistral', 'nvidia'
                         => $this->callOpenAI($cfg, $system, $user, $options),
+            'meta'      => $this->callMeta($cfg, $system, $user, $options),
             'anthropic' => $this->callAnthropic($cfg, $system, $user, $options),
             'ollama', 'ollama_cloud'
                         => $this->callOllama($cfg, $system, $user, $options),
@@ -517,6 +527,7 @@ class Module_Llm extends BaseModule
             'gemini'   => ['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', 'gemini-2.5-flash'],
             'mistral'  => ['https://api.mistral.ai/v1/chat/completions', 'mistral-large-latest'],
             'nvidia'   => ['https://integrate.api.nvidia.com/v1/chat/completions', 'meta/llama-3.3-70b-instruct'],
+            'meta'     => ['https://api.meta.ai/v1/chat/completions', 'muse-spark-1.3'],
             default    => ['https://api.openai.com/v1/chat/completions', 'gpt-4o-mini'],
         };
         $apiUrl = trim((string)($cfg['api_url'] ?? ''));
@@ -533,12 +544,12 @@ class Module_Llm extends BaseModule
         // de modelos (embeddings incluidos) y sustituir el modelo en silencio
         // esconde el error real: mejor pedir el id exacto.
         $isCloud = llm_is_cloud_host($base)
-            || in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia', 'azure', 'anthropic'], true);
+            || in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia', 'meta', 'azure', 'anthropic'], true);
 
         // Sin modelo configurado: se pregunta cuál sirve el servidor. En los
         // proveedores con modelo por defecto de fábrica no hace falta una
         // petición extra a /models (que en cloud es lenta y lista cientos).
-        $hasDefaultModel = in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia'], true);
+        $hasDefaultModel = in_array((string)$cfg['provider'], ['openai', 'gemini', 'mistral', 'nvidia', 'meta'], true);
         if ($model === '' && !$hasDefaultModel && ($apiUrl !== '' || $isCloud)) {
             $model = $this->firstModel($cfg, $base);
         }
@@ -590,6 +601,27 @@ class Module_Llm extends BaseModule
     }
 
     /**
+     * Meta Model API (Muse): compatible con OpenAI Chat Completions, pero los
+     * modelos Muse SIEMPRE razonan (no se puede desactivar), usan
+     * `max_completion_tokens` y su temperatura óptima es la de por defecto.
+     *
+     * - Se protege el presupuesto de salida (mínimo 2.048 tokens salvo en un
+     *   ping de conexión): el razonamiento cuenta dentro del límite.
+     * - Si la tarea no quiere razonamiento se baja el esfuerzo a «low» en vez
+     *   de pedir «none» (que Muse rechaza con 400).
+     */
+    private function callMeta(array $cfg, string $system, string $user, array $options): array
+    {
+        if (empty($options['allow_length_empty'])) {
+            $options['max_tokens'] = max((int)($options['max_tokens'] ?? 0), 2048);
+        }
+        if (($options['think'] ?? true) === false && !isset($options['reasoning_effort'])) {
+            $options['reasoning_effort'] = 'low';
+        }
+        return $this->callOpenAI($cfg, $system, $user, $options);
+    }
+
+    /**
      * POST /chat/completions y extracción del texto (formato OpenAI).
      * La URL se recibe ya resuelta por llm_openai_endpoints().
      */
@@ -604,18 +636,30 @@ class Module_Llm extends BaseModule
         }
         $messages[] = ['role' => 'user', 'content' => $user];
 
+        $provider = (string)($cfg['provider'] ?? '');
+        $isMeta = $provider === 'meta';
+        $maxOut = llm_effective_max_tokens((int)($options['max_tokens'] ?? $cfg['max_tokens']), $cfg);
+
         $payload = [
-            'model'       => $model,
-            'messages'    => $messages,
-            'max_tokens'  => llm_effective_max_tokens((int)($options['max_tokens'] ?? $cfg['max_tokens']), $cfg),
-            'temperature' => (float)($options['temperature'] ?? 0.3),
-            'stream'      => false,
+            'model'    => $model,
+            'messages' => $messages,
+            'stream'   => false,
         ];
+        if ($isMeta) {
+            // Muse: siempre razona, usa max_completion_tokens y prefiere su
+            // temperatura por defecto (no se envía la de la app).
+            $payload['max_completion_tokens'] = $maxOut;
+            if (isset($options['reasoning_effort']) && (string)$options['reasoning_effort'] !== '') {
+                $payload['reasoning_effort'] = (string)$options['reasoning_effort'];
+            }
+        } else {
+            $payload['max_tokens'] = $maxOut;
+            $payload['temperature'] = (float)($options['temperature'] ?? 0.3);
+        }
 
         // Servidores locales (llama.cpp / vLLM / LM Studio): desactivar la
         // plantilla de razonamiento. En cloud no se envía (lo rechazan).
         if (!$think) {
-            $provider = (string)($cfg['provider'] ?? '');
             if (in_array($provider, ['custom', 'ollama'], true)
                 && !llm_is_cloud_host((string)($cfg['api_url'] ?? ''))) {
                 $payload['chat_template_kwargs'] = ['enable_thinking' => false];
@@ -640,7 +684,7 @@ class Module_Llm extends BaseModule
             }
             $safe = $payload;
             unset($safe['temperature'], $safe['chat_template_kwargs'], $safe['max_tokens']);
-            $safe['max_completion_tokens'] = (int)($payload['max_tokens'] ?? 1024);
+            $safe['max_completion_tokens'] = (int)($payload['max_completion_tokens'] ?? $payload['max_tokens'] ?? 1024);
             $safe['messages'] = $this->mergeSystemMessage($payload['messages']);
             $response = $this->httpPost($url, (string)json_encode($safe), $headers, $timeout);
         }
@@ -776,6 +820,7 @@ class Module_Llm extends BaseModule
             'gemini'       => 'https://generativelanguage.googleapis.com/v1beta/openai',
             'nvidia'       => 'https://integrate.api.nvidia.com/v1',
             'anthropic'    => 'https://api.anthropic.com',
+            'meta'         => 'https://api.meta.ai/v1',
             default        => '',
         };
     }

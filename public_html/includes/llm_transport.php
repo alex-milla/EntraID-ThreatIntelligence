@@ -244,6 +244,9 @@ if (!function_exists('llm_known_context_window')) {
         if (str_contains($m, 'gemini') || $p === 'gemini') {
             return 1048576;
         }
+        if (str_contains($m, 'muse') || $p === 'meta') {
+            return 1048576;
+        }
         if (str_contains($m, 'claude') || $p === 'anthropic') {
             return 200000;
         }
@@ -1147,6 +1150,7 @@ if (!function_exists('llm_is_cloud_host')) {
             'api.mistral.ai', 'ollama.com', 'openrouter.ai', 'api.deepseek.com',
             'api.groq.com', 'api.together.xyz', 'api.fireworks.ai',
             'integrate.api.nvidia.com', 'api.nvidia.com', 'build.nvidia.com',
+            'api.meta.ai',
         ] as $cloud) {
             if ($host === $cloud || str_ends_with($host, '.' . $cloud)) {
                 return true;

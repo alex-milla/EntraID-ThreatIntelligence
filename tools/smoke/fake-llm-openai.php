@@ -51,6 +51,12 @@ $authOk = hash_equals('Bearer ' . FAKE_KEY, (string)($_SERVER['HTTP_AUTHORIZATIO
     'stream' => $body['stream'] ?? null,
     'auth'   => $authOk,
     'prompt' => substr($prompt, 0, 80),
+    // Campos que distinguen el payload de Meta Muse (y de los modelos estrictos).
+    'max_tokens'            => $body['max_tokens'] ?? null,
+    'max_completion_tokens' => $body['max_completion_tokens'] ?? null,
+    'reasoning_effort'      => $body['reasoning_effort'] ?? null,
+    'temperature'           => $body['temperature'] ?? null,
+    'chat_template_kwargs'  => $body['chat_template_kwargs'] ?? null,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL, FILE_APPEND);
 
 function fakeOut(int $code, array $payload): void

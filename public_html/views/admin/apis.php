@@ -14,6 +14,7 @@ $providers = [
     'gemini'    => 'Google Gemini',
     'mistral'   => 'Mistral',
     'nvidia'    => 'NVIDIA (NIM / Build)',
+    'meta'      => 'Meta Muse',
     'custom'    => 'Personalizado (compatible OpenAI)',
 ];
 $editId = (int)($editProfile['id'] ?? 0);
@@ -636,6 +637,7 @@ var MODEL_SUGGESTIONS = {
     anthropic: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
     gemini:    ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
     nvidia:    ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen3-235b-a22b', 'nvidia/llama-3.3-nemotron-super-49b-v1', 'google/gemma-3-27b-it'],
+    meta:      ['muse-spark-1.3', 'muse-ember-1.1', 'muse-wonder-1.0'],
     azure:     ['gpt-4o-mini', 'gpt-4o'],
     ollama:    ['llama3.1', 'qwen2.5', 'mistral', 'phi3'],
     ollama_cloud: ['gpt-oss:120b', 'gpt-oss:20b', 'gemma4:31b'],
@@ -660,6 +662,7 @@ var BASE_URL_HINTS = {
     mistral: 'Vacío = https://api.mistral.ai.',
     gemini: 'Vacío = endpoint compatible OpenAI de Gemini (la app normaliza a /v1beta/openai).',
     nvidia: 'Vacío = https://integrate.api.nvidia.com/v1. La app añade /chat/completions.',
+    meta: 'Vacío = https://api.meta.ai/v1 (Meta Muse). Usa timeout 180 s o más.',
     anthropic: 'Vacío = https://api.anthropic.com/v1/messages.',
     azure: 'Base URL del recurso: https://recurso.openai.azure.com (sin ruta).',
     custom: 'Raíz del servidor (p. ej. https://host o https://host/v1). La app añade /v1/chat/completions; también acepta el endpoint completo.'
