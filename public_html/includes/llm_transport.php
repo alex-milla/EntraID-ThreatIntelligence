@@ -576,19 +576,19 @@ if (!function_exists('llm_effective_max_tokens')) {
 
 if (!function_exists('llm_cloud_output_floor')) {
     /**
-     * Suelo de salida para modelos cloud de razonamiento.
+     * Presupuesto de salida para modelos cloud.
      *
      * El razonamiento (Gemini 2.5, Muse, NIM, o-series) cuenta dentro de
-     * max_tokens: con presupuestos cortos la respuesta llega vacía. Nunca se
-     * sube por encima del máximo del perfil.
+     * max_tokens: si el modelo gasta el presupuesto pensando, la respuesta llega
+     * vacía. En cloud se pide el máximo del perfil (el tope no cuesta: solo se
+     * factura lo generado) y, sin perfil, un mínimo de 2.048.
      */
     function llm_cloud_output_floor(int $requested, int $profileMax = 0): int
     {
-        $floor = 2048;
         if ($profileMax > 0) {
-            $floor = min($floor, $profileMax);
+            return $profileMax;
         }
-        return max(max(1, $requested), $floor);
+        return max(max(1, $requested), 2048);
     }
 }
 

@@ -230,9 +230,10 @@ try {
     check('max_tokens: no sube el del perfil', llm_effective_max_tokens(500, ['max_tokens' => 4000]) === 500);
 
     // Suelo de salida en cloud y presupuesto del reintento.
-    check('suelo cloud: sube a 2.048', llm_cloud_output_floor(900, 8192) === 2048);
-    check('suelo cloud: respeta lo pedido si es mayor', llm_cloud_output_floor(4500, 8192) === 4500);
-    check('suelo cloud: nunca supera el perfil', llm_cloud_output_floor(900, 1024) === 1024);
+    check('cloud: pide el máximo del perfil', llm_cloud_output_floor(900, 8192) === 8192);
+    check('cloud: el perfil manda aunque la tarea pida más', llm_cloud_output_floor(4500, 8192) === 8192);
+    check('cloud: perfil pequeño', llm_cloud_output_floor(900, 1024) === 1024);
+    check('cloud: sin perfil, mínimo 2.048', llm_cloud_output_floor(900, 0) === 2048);
     check('reintento: al menos 4.096', llm_retry_max_tokens(900, 131072, 8192) === 4096);
     check('reintento: acotado a la ventana', llm_retry_max_tokens(500, 1536, 8192) === 614);
     check('reintento: acotado al perfil', llm_retry_max_tokens(900, 131072, 1200) === 1200);

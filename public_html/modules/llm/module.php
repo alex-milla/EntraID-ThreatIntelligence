@@ -169,33 +169,42 @@ class Module_Llm extends BaseModule
                         $window,
                         (int)($cfg['max_tokens'] ?? 0)
                     );
-                    try {
-                        $retry = $this->dispatch($cfg, $systemPrompt, $userPrompt, $retryOptions);
-                        if (!empty($retry['success']) && isset($retry['content'])) {
-                            $retrySplit = llm_strip_thinking((string)$retry['content']);
-                            $retryThinking = trim((string)($retry['thinking'] ?? ''));
-                            if ($retrySplit['content'] !== '') {
-                                $retry['content'] = $retrySplit['content'];
-                                $retry['content_html'] = render_ai_markdown((string)$retry['content']);
-                                $retry['retried_without_thinking'] = true;
-                                $res = $retry;
-                                $split = $retrySplit;
-                                $thinking = $retryThinking;
+                    // Si no hay más presupuesto que la llamada anterior y esta
+                    // ya se hizo sin razonamiento, repetirla solo gasta tiempo.
+                    $sameBudget = (int)$retryOptions['max_tokens'] <= (int)($options['max_tokens'] ?? 0);
+                    $alreadyNoThink = ($options['think'] ?? true) === false;
+                    if (!$sameBudget || !$alreadyNoThink) {
+                        try {
+                            $retry = $this->dispatch($cfg, $systemPrompt, $userPrompt, $retryOptions);
+                            if (!empty($retry['success']) && isset($retry['content'])) {
+                                $retrySplit = llm_strip_thinking((string)$retry['content']);
+                                $retryThinking = trim((string)($retry['thinking'] ?? ''));
+                                if ($retrySplit['content'] !== '') {
+                                    $retry['content'] = $retrySplit['content'];
+                                    $retry['content_html'] = render_ai_markdown((string)$retry['content']);
+                                    $retry['retried_without_thinking'] = true;
+                                    $res = $retry;
+                                    $split = $retrySplit;
+                                    $thinking = $retryThinking;
+                                }
                             }
+                        } catch (Throwable $e) {
+                            // Se conserva el error original (más informativo).
                         }
-                    } catch (Throwable $e) {
-                        // Se conserva el error original (más informativo).
                     }
                 }
 
                 if ($split['content'] === '' && $thinking !== '') {
                     // Sigue sin responder: es un fallo explicable, no una
-                    // respuesta vacía sin motivo.
+                    // respuesta vacía sin motivo. Con cifras para saber qué subir.
+                    $asked = (int)($options['max_tokens'] ?? 0);
+                    $profileMax = (int)($cfg['max_tokens'] ?? 0);
                     $res = [
                         'success' => false,
-                        'error'   => 'El modelo agotó la salida razonando y no llegó a responder. '
-                            . 'Sube el límite de salida del perfil, baja el razonamiento del modelo '
-                            . '(think: false) o usa un modelo sin razonamiento.',
+                        'error'   => 'El modelo agotó los ' . number_format($asked, 0, ',', '.') . ' tokens de salida razonando y no llegó a responder. '
+                            . ($profileMax > 0
+                                ? 'El perfil admite ' . number_format($profileMax, 0, ',', '.') . ' tokens: sube «Max tokens (salida)» en Admin → APIs o usa un modelo que razone menos.'
+                                : 'Sube el límite de salida del perfil en Admin → APIs o usa un modelo que razone menos.'),
                     ];
                 } elseif ($split['content'] === '' && empty($options['allow_length_empty'])
                     && (string)($res['finish_reason'] ?? '') === 'length') {
