@@ -574,6 +574,44 @@ if (!function_exists('llm_effective_max_tokens')) {
     }
 }
 
+if (!function_exists('llm_cloud_output_floor')) {
+    /**
+     * Suelo de salida para modelos cloud de razonamiento.
+     *
+     * El razonamiento (Gemini 2.5, Muse, NIM, o-series) cuenta dentro de
+     * max_tokens: con presupuestos cortos la respuesta llega vacía. Nunca se
+     * sube por encima del máximo del perfil.
+     */
+    function llm_cloud_output_floor(int $requested, int $profileMax = 0): int
+    {
+        $floor = 2048;
+        if ($profileMax > 0) {
+            $floor = min($floor, $profileMax);
+        }
+        return max(max(1, $requested), $floor);
+    }
+}
+
+if (!function_exists('llm_retry_max_tokens')) {
+    /**
+     * Presupuesto del reintento cuando el modelo agotó la salida razonando:
+     * al menos el doble de lo pedido (o 4.096), sin pasarse del perfil ni del
+     * 40 % de la ventana del modelo.
+     */
+    function llm_retry_max_tokens(int $requested, int $window = 0, int $profileMax = 0): int
+    {
+        $requested = max(1, $requested);
+        $target = max($requested * 2, 4096);
+        if ($window > 0) {
+            $target = min($target, max(256, (int)floor($window * 0.40)));
+        }
+        if ($profileMax > 0) {
+            $target = min($target, $profileMax);
+        }
+        return max($requested, $target);
+    }
+}
+
 if (!function_exists('llm_str_len')) {
     function llm_str_len(string $s): int
     {

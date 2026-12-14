@@ -229,6 +229,21 @@ try {
     check('max_tokens: el perfil recorta', llm_effective_max_tokens(3000, ['max_tokens' => 1000]) === 1000);
     check('max_tokens: no sube el del perfil', llm_effective_max_tokens(500, ['max_tokens' => 4000]) === 500);
 
+    // Suelo de salida en cloud y presupuesto del reintento.
+    check('suelo cloud: sube a 2.048', llm_cloud_output_floor(900, 8192) === 2048);
+    check('suelo cloud: respeta lo pedido si es mayor', llm_cloud_output_floor(4500, 8192) === 4500);
+    check('suelo cloud: nunca supera el perfil', llm_cloud_output_floor(900, 1024) === 1024);
+    check('reintento: al menos 4.096', llm_retry_max_tokens(900, 131072, 8192) === 4096);
+    check('reintento: acotado a la ventana', llm_retry_max_tokens(500, 1536, 8192) === 614);
+    check('reintento: acotado al perfil', llm_retry_max_tokens(900, 131072, 1200) === 1200);
+
+    // Redacción del log: los contadores de tokens no son secretos.
+    $red = app_log_redact(['api_key' => 'sk-x', 'access_token' => 'abc', 'max_tokens' => 1200, 'prompt_tokens_est' => 500, 'nota' => 'hola']);
+    check('log: oculta api_key', $red['api_key'] === '[redactado]');
+    check('log: oculta access_token', $red['access_token'] === '[redactado]');
+    check('log: conserva max_tokens', $red['max_tokens'] === 1200);
+    check('log: conserva prompt_tokens_est', $red['prompt_tokens_est'] === 500);
+
     check('tokens: texto vacío', llm_estimate_tokens('') === 0);
     check('tokens: ~3.600 chars ≈ 1.100', llm_estimate_tokens(str_repeat('a', 3600)) === 1100);
 

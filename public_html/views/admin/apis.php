@@ -157,7 +157,7 @@ foreach ($flashData as $type => $msg):
             <label class="block text-sm font-medium text-ink mb-1">Timeout por llamada (s)</label>
             <input type="number" name="timeout" value="<?= (int)($editProfile['timeout'] ?? 120) ?>" min="10" max="3600"
                    class="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface text-ink text-sm focus:ring-2 focus:ring-brand-500 outline-none">
-            <p class="text-xs text-ink-soft mt-1">Modelos locales: 300 s (120 s se queda corto).</p>
+            <p class="text-xs text-ink-soft mt-1">Modelos locales: 300 s (120 s se queda corto). Cloud con razonamiento (NVIDIA, Gemini, Muse): 180 s o más.</p>
         </div>
     </div>
 

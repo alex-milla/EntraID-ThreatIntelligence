@@ -678,7 +678,11 @@ if (!function_exists('app_log_redact')) {
 
         $out = [];
         foreach ($context as $key => $value) {
-            if (is_string($key) && preg_match('/key|token|secret|password|authorization|cookie/i', $key)) {
+            // Contadores de tokens (max_tokens, prompt_tokens_est…) no son
+            // secretos; «token» en singular, access_token o api_key sí.
+            $isCounter = is_string($key) && preg_match('/tokens(_|$)/i', $key) === 1;
+            if (is_string($key) && !$isCounter
+                && preg_match('/key|token|secret|password|authorization|cookie/i', $key)) {
                 $out[$key] = '[redactado]';
                 continue;
             }

@@ -119,6 +119,12 @@ class Module_Llm extends BaseModule
         if ($taskMax <= 0) {
             $taskMax = 1200;
         }
+        // En cloud el razonamiento cuenta dentro de la salida: un presupuesto
+        // corto (resúmenes de 900, partes de triaje de 500) deja la respuesta
+        // vacía. El ping de conexión se queda corto a propósito.
+        if (empty($options['allow_length_empty']) && $this->isCloudConfig($cfg)) {
+            $taskMax = llm_cloud_output_floor($taskMax, (int)($cfg['max_tokens'] ?? 0));
+        }
         $fit = llm_window_fit(
             $systemPrompt,
             $userPrompt,
@@ -158,8 +164,11 @@ class Module_Llm extends BaseModule
                     $retryOptions['think'] = false;
                     // Más margen de salida, sin comerse la ventana del modelo.
                     $window = (int)($fit['window'] ?? 0);
-                    $retryCap = $window > 0 ? max(256, (int)floor($window * 0.40)) : 1024;
-                    $retryOptions['max_tokens'] = max((int)($options['max_tokens'] ?? 0), min(1024, $retryCap));
+                    $retryOptions['max_tokens'] = llm_retry_max_tokens(
+                        (int)($options['max_tokens'] ?? 0),
+                        $window,
+                        (int)($cfg['max_tokens'] ?? 0)
+                    );
                     try {
                         $retry = $this->dispatch($cfg, $systemPrompt, $userPrompt, $retryOptions);
                         if (!empty($retry['success']) && isset($retry['content'])) {
@@ -433,7 +442,28 @@ class Module_Llm extends BaseModule
         if ($declared > 0) {
             return $declared;
         }
-        return $this->serverContext($cfg);
+        $ctx = $this->serverContext($cfg);
+        if ($ctx > 0) {
+            return $ctx;
+        }
+        // Cloud sin /props: se usa la ventana conocida del modelo. Un servidor
+        // local sin /props se queda en 0 (no se promete lo que no se sabe).
+        if ($this->isCloudConfig($cfg)) {
+            return llm_known_context_window(
+                (string)($cfg['provider'] ?? ''),
+                (string)($cfg['model'] ?? '')
+            );
+        }
+        return 0;
+    }
+
+    /**
+     * ¿El perfil habla con un proveedor cloud (multi-modelo)?
+     */
+    private function isCloudConfig(array $cfg): bool
+    {
+        return llm_is_cloud_host((string)($cfg['api_url'] ?? ''))
+            || in_array((string)($cfg['provider'] ?? ''), ['openai', 'gemini', 'mistral', 'nvidia', 'meta', 'anthropic', 'azure', 'ollama_cloud'], true);
     }
 
     /**
