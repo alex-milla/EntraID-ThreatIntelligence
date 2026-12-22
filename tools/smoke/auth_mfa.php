@@ -74,12 +74,15 @@ $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 $db->exec("CREATE TABLE users (
     id INTEGER PRIMARY KEY,
+    username TEXT,
+    role TEXT NOT NULL DEFAULT 'user',
     mfa_enabled INTEGER NOT NULL DEFAULT 0,
     mfa_secret_enc TEXT,
     mfa_last_step INTEGER NOT NULL DEFAULT 0,
-    mfa_confirmed_at TEXT
+    mfa_confirmed_at TEXT,
+    mfa_grace_started_at TEXT
 )");
-$db->exec("INSERT INTO users (id) VALUES (1)");
+$db->exec("INSERT INTO users (id, username, role) VALUES (1, 'admin', 'admin')");
 $db->exec("CREATE TABLE mfa_recovery_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -91,12 +94,24 @@ $db->exec("CREATE TABLE trusted_devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
+    previous_token_hash TEXT,
+    token_rotated_at TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     expires_at TEXT NOT NULL,
     last_used_at TEXT,
     last_ip TEXT,
     user_agent TEXT,
     revoked_at TEXT
+)");
+$db->exec("CREATE TABLE login_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT,
+    user_id INTEGER,
+    ip TEXT,
+    user_agent TEXT,
+    success INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )");
 
 Mfa::storeRecoveryCodes(1, $codes, $db);
@@ -140,13 +155,17 @@ $current = TrustedDevice::current($db);
 check('current() reconoce la cookie', $current !== null && (int)$current['user_id'] === 1);
 
 $rotated = TrustedDevice::rotate((int)$current['id'], '127.0.0.1', 'test-agent', $db);
-check('el token viejo deja de valer', TrustedDevice::verify($token, $db) === null);
-check('el token rotado vale', TrustedDevice::verify($rotated, $db) !== null);
+$afterRotate = TrustedDevice::verify($rotated, $db);
+check('el token rotado vale', $afterRotate !== null);
+check('el token viejo sigue en gracia', TrustedDevice::verify($token, $db) !== null);
+check('la rotación no alarga la caducidad', $afterRotate !== null && $afterRotate['expires_at'] === $current['expires_at'],
+    ($afterRotate['expires_at'] ?? '?') . ' vs ' . $current['expires_at']);
+check('una segunda rotación en <24 h no rota', TrustedDevice::rotate((int)$current['id'], '127.0.0.1', 'test-agent', $db) === null);
 $_COOKIE[TrustedDevice::COOKIE] = $rotated;
 check('current() lee el token rotado', TrustedDevice::current($db) !== null);
 
 TrustedDevice::revoke((int)$current['id'], 1, $db);
-check('revocado no vale', TrustedDevice::verify($rotated, $db) === null);
+check('revocado no vale aunque esté en gracia', TrustedDevice::verify($rotated, $db) === null && TrustedDevice::verify($token, $db) === null);
 
 $token2 = TrustedDevice::create(1, '127.0.0.1', 'test-agent', 30, $db);
 TrustedDevice::revokeAll(1, $db);
@@ -155,6 +174,28 @@ check('listForUser vacío tras revocar', TrustedDevice::listForUser(1, $db) === 
 
 unset($_COOKIE[TrustedDevice::COOKIE]);
 check('sin cookie current() = null', TrustedDevice::current($db) === null);
+
+// --- Política de MFA obligatorio (pura, sin BD) ---------------------------
+$threeDaysAgo = gmdate('Y-m-d H:i:s', time() - 3 * 86400);
+$twentyDaysAgo = gmdate('Y-m-d H:i:s', time() - 20 * 86400);
+check('política: admin sin MFA en gracia', Mfa::graceStatus(['role' => 'admin', 'mfa_enabled' => 0], true, 14)['must_enroll'] === false);
+check('política: admin sin MFA con gracia agotada', Mfa::graceStatus(['role' => 'admin', 'mfa_enabled' => 0, 'mfa_grace_started_at' => $twentyDaysAgo], true, 14)['must_enroll'] === true);
+check('política: usuario normal no aplica', Mfa::graceStatus(['role' => 'user'], true, 14)['required'] === false);
+check('política: con MFA no aplica', Mfa::graceStatus(['role' => 'admin', 'mfa_enabled' => 1], true, 14)['required'] === false);
+check('política: desactivada', Mfa::graceStatus(['role' => 'admin'], false, 14)['required'] === false);
+check('política: gracia restante', Mfa::graceStatus(['role' => 'admin', 'mfa_grace_started_at' => $threeDaysAgo], true, 14)['grace_left'] === 11);
+
+// --- Rate limit por IP sin borrar la auditoría -----------------------------
+for ($i = 0; $i < 5; $i++) {
+    $db->exec("INSERT INTO login_attempts (ip, success) VALUES ('1.2.3.4', 0)");
+}
+check('rate limit: 5 fallos bloquean', Auth::isRateLimited('1.2.3.4', 5, 15, $db));
+check('rate limit: otra IP sigue libre', !Auth::isRateLimited('5.6.7.8', 5, 15, $db));
+$db->exec("INSERT INTO login_attempts (ip, success, created_at) VALUES ('1.2.3.4', 1, datetime('now', '+1 second'))");
+check('rate limit: un acceso correcto posterior libera', !Auth::isRateLimited('1.2.3.4', 5, 15, $db));
+$before = (int)$db->query("SELECT COUNT(*) FROM login_attempts")->fetchColumn();
+Auth::clearLoginAttempts('1.2.3.4', $db);
+check('rate limit: no se borra la auditoría', (int)$db->query("SELECT COUNT(*) FROM login_attempts")->fetchColumn() === $before);
 
 // --- Resultado -----------------------------------------------------------
 echo "\n{$total} comprobaciones, " . ($fail === 0 ? 'todo OK' : "{$fail} fallos") . "\n";

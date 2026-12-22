@@ -54,9 +54,25 @@ class Database
             'mfa_enabled'      => 'INTEGER NOT NULL DEFAULT 0',
             'mfa_last_step'    => 'INTEGER NOT NULL DEFAULT 0',
             'mfa_confirmed_at' => 'TEXT',
+            'mfa_grace_started_at' => 'TEXT',
         ] as $column => $type) {
             if (!isset($userCols[$column])) {
                 $db->exec("ALTER TABLE users ADD COLUMN {$column} {$type}");
+            }
+        }
+
+        // v0.4.29.23: rotación de equipos de confianza con ventana de gracia.
+        $deviceCols = [];
+        try {
+            foreach ($db->query("PRAGMA table_info(trusted_devices)") as $c) {
+                $deviceCols[$c['name']] = true;
+            }
+        } catch (Throwable $e) {
+            $deviceCols = [];
+        }
+        foreach (['previous_token_hash' => 'TEXT', 'token_rotated_at' => 'TEXT'] as $column => $type) {
+            if ($deviceCols !== [] && !isset($deviceCols[$column])) {
+                $db->exec("ALTER TABLE trusted_devices ADD COLUMN {$column} {$type}");
             }
         }
 
@@ -247,6 +263,7 @@ class Database
             mfa_enabled INTEGER NOT NULL DEFAULT 0,
             mfa_last_step INTEGER NOT NULL DEFAULT 0,
             mfa_confirmed_at TEXT,
+            mfa_grace_started_at TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         )");
@@ -598,6 +615,8 @@ class Database
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             token_hash TEXT NOT NULL UNIQUE,
+            previous_token_hash TEXT,
+            token_rotated_at TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             expires_at TEXT NOT NULL,
             last_used_at TEXT,

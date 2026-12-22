@@ -25,7 +25,7 @@ if ($username === '') {
     exit(1);
 }
 
-$user = Database::fetchOne("SELECT id, username FROM users WHERE username = ? LIMIT 1", [$username]);
+$user = Database::fetchOne("SELECT id, username FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1", [$username]);
 if (!$user) {
     fwrite(STDERR, "Usuario no encontrado: {$username}\n");
     exit(1);
@@ -34,6 +34,11 @@ if (!$user) {
 $userId = (int)$user['id'];
 Mfa::disable($userId);
 TrustedDevice::revokeAll($userId);
+try {
+    log_activity('auth.mfa_reset_cli', ['username' => $user['username']], $userId);
+} catch (Throwable $e) {
+    // El rescate no debe fallar por la auditoría.
+}
 
 echo "MFA desactivado para {$user['username']} (id {$userId}) y equipos de confianza revocados.\n";
 echo "Vuelve a activarlo desde Admin → Seguridad después de entrar.\n";

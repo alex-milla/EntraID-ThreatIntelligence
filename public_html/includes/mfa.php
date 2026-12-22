@@ -115,12 +115,14 @@ final class Mfa
 
     /**
      * Clave de 32 bytes: MFA_ENCRYPTION_KEY del entorno o fichero local
-     * storage/.mfa_key (0600, fuera de git). Sin clave no se puede guardar.
+     * storage/.mfa_key (0600, fuera de git). $create=false no escribe nada en
+     * disco (rutas de solo lectura). Sin clave dedicada se usa la general de la
+     * app para cifrar (ver encryptSecret()).
      */
-    public static function secretKey(): ?string
+    public static function secretKey(bool $create = true): ?string
     {
         static $key = null, $loaded = false;
-        if ($loaded) {
+        if ($loaded && ($key !== null || !$create)) {
             return $key;
         }
         $loaded = true;
@@ -131,15 +133,18 @@ final class Mfa
 
         $env = trim((string)getenv('MFA_ENCRYPTION_KEY'));
         if ($env !== '') {
-            $key = self::decodeKey($env);
-            if ($key !== null) {
-                return $key;
+            $decoded = self::decodeKey($env);
+            if ($decoded !== null) {
+                return $key = $decoded;
             }
         }
 
         if (is_file(self::KEY_FILE)) {
-            $key = self::decodeKey((string)@file_get_contents(self::KEY_FILE));
-            return $key;
+            return $key = self::decodeKey((string)@file_get_contents(self::KEY_FILE));
+        }
+
+        if (!$create) {
+            return null;
         }
 
         // Primera vez: crear la clave. No se sobrescribe una existente.
@@ -169,12 +174,8 @@ final class Mfa
     }
 
     /** AES-256-GCM como `v1:<iv>:<tag>:<ciphertext>` (base64), o null. */
-    public static function encryptSecret(string $plain): ?string
+    private static function aesEncrypt(string $plain, string $key): ?string
     {
-        $key = self::secretKey();
-        if ($key === null) {
-            return null;
-        }
         $iv = random_bytes(12);
         $tag = '';
         $ciphertext = openssl_encrypt($plain, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
@@ -184,16 +185,8 @@ final class Mfa
         return 'v1:' . base64_encode($iv) . ':' . base64_encode($tag) . ':' . base64_encode($ciphertext);
     }
 
-    /** Inverso; null si el blob fue manipulado o es desconocido. */
-    public static function decryptSecret(?string $blob): ?string
+    private static function aesDecrypt(string $blob, string $key): ?string
     {
-        if (!is_string($blob) || $blob === '') {
-            return null;
-        }
-        $key = self::secretKey();
-        if ($key === null) {
-            return null;
-        }
         $parts = explode(':', $blob);
         if (count($parts) !== 4 || $parts[0] !== 'v1') {
             return null;
@@ -207,6 +200,69 @@ final class Mfa
         }
         $plain = openssl_decrypt($ciphertext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
         return $plain === false ? null : $plain;
+    }
+
+    /**
+     * Clave general de la app (ENCRYPTION_KEY) con el mismo criterio que
+     * Encryption: base64 de 32 bytes, 32 bytes en claro o sha256 del texto.
+     */
+    private static function appKey(): ?string
+    {
+        if (!defined('ENCRYPTION_KEY') || ENCRYPTION_KEY === '') {
+            return null;
+        }
+        $raw = (string)ENCRYPTION_KEY;
+        $decoded = base64_decode($raw, true);
+        if ($decoded !== false && strlen($decoded) === 32) {
+            return $decoded;
+        }
+        if (strlen($raw) === 32) {
+            return $raw;
+        }
+        return hash('sha256', $raw, true);
+    }
+
+    /**
+     * Cifra el secreto con la clave dedicada y, si no existe (storage de solo
+     * lectura, primer arranque sin permiso), con la clave general de la app.
+     * Sin clave ni openssl devuelve null: nunca en claro.
+     */
+    public static function encryptSecret(string $plain): ?string
+    {
+        $key = self::secretKey(true);
+        if ($key !== null) {
+            return self::aesEncrypt($plain, $key);
+        }
+        $appKey = self::appKey();
+        return $appKey !== null ? self::aesEncrypt($plain, $appKey) : null;
+    }
+
+    /** Descifra: clave dedicada → clave general (v1) → Encryption legacy. */
+    public static function decryptSecret(?string $blob): ?string
+    {
+        if (!is_string($blob) || $blob === '') {
+            return null;
+        }
+        $key = self::secretKey(false);
+        if ($key !== null) {
+            $plain = self::aesDecrypt($blob, $key);
+            if ($plain !== null) {
+                return $plain;
+            }
+        }
+        $appKey = self::appKey();
+        if ($appKey !== null) {
+            $plain = self::aesDecrypt($blob, $appKey);
+            if ($plain !== null) {
+                return $plain;
+            }
+        }
+        // Compatibilidad con secretos que cifró Encryption::encryptCombined.
+        try {
+            return Encryption::decryptCombined($blob);
+        } catch (Throwable $e) {
+            return null;
+        }
     }
 
     // --- Códigos de recuperación ------------------------------------------
@@ -327,8 +383,73 @@ final class Mfa
         $db = $db ?? Database::getInstance();
         $db->prepare(
             "UPDATE users SET mfa_secret_enc = NULL, mfa_enabled = 0,
-                mfa_last_step = 0, mfa_confirmed_at = NULL WHERE id = ?"
+                mfa_last_step = 0, mfa_confirmed_at = NULL,
+                mfa_grace_started_at = NULL WHERE id = ?"
         )->execute([$userId]);
         $db->prepare("DELETE FROM mfa_recovery_codes WHERE user_id = ?")->execute([$userId]);
+    }
+
+    // --- Política de MFA obligatorio para administradores -------------------
+
+    /** Política guardada en `settings` (obligatorio con 14 días por defecto). */
+    public static function adminPolicy(): array
+    {
+        $required = (string)(setting_get('mfa_admin_required', '1'));
+        $grace = (int)(setting_get('mfa_admin_grace_days', '14'));
+        return ['required' => $required !== '0', 'grace_days' => max(0, min(365, $grace))];
+    }
+
+    /**
+     * Estado de la gracia de un usuario (puro, sin BD): solo aplica a admins
+     * sin MFA y con la política activa.
+     *
+     * @return array{required:bool,must_enroll:bool,grace_left:?int}
+     */
+    public static function graceStatus(array $user, bool $required, int $graceDays, ?int $now = null): array
+    {
+        $out = ['required' => false, 'must_enroll' => false, 'grace_left' => null];
+        $isAdmin = (($user['role'] ?? '') === 'admin') || !empty($user['is_admin']);
+        if (!$required || !$isAdmin || !empty($user['mfa_enabled'])) {
+            return $out;
+        }
+        $out['required'] = true;
+        $started = !empty($user['mfa_grace_started_at'])
+            ? strtotime((string)$user['mfa_grace_started_at'] . ' UTC')
+            : false;
+        if ($started === false) {
+            $out['grace_left'] = max(0, $graceDays);
+            $out['must_enroll'] = $graceDays <= 0;
+            return $out;
+        }
+        $elapsedDays = (int)floor((($now ?? time()) - $started) / 86400);
+        $out['grace_left'] = max(0, $graceDays - $elapsedDays);
+        $out['must_enroll'] = $out['grace_left'] <= 0;
+        return $out;
+    }
+
+    /**
+     * Estado de inscripción real: guarda el inicio de la gracia la primera vez
+     * (no se reinicia en cada petición) y devuelve el estado calculado.
+     */
+    public static function enrollmentFor(array $user, ?PDO $db = null): array
+    {
+        $policy = self::adminPolicy();
+        $status = self::graceStatus($user, $policy['required'], $policy['grace_days']);
+        if ($status['required'] && empty($user['mfa_grace_started_at'])) {
+            try {
+                $db = $db ?? Database::getInstance();
+                $db->prepare("UPDATE users SET mfa_grace_started_at = datetime('now') WHERE id = ?")
+                   ->execute([(int)($user['id'] ?? 0)]);
+            } catch (Throwable $e) {
+                // Sin BD no se persiste la gracia; el aviso sigue saliendo.
+            }
+        }
+        return $status;
+    }
+
+    public static function setAdminPolicy(bool $required, int $graceDays): void
+    {
+        setting_set('mfa_admin_required', $required ? '1' : '0');
+        setting_set('mfa_admin_grace_days', (string)max(0, min(365, $graceDays)));
     }
 }

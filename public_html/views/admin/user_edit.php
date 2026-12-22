@@ -123,4 +123,22 @@ foreach ($flashData as $type => $msg):
             </div>
         </form>
     </div>
+
+    <?php if (!empty($user['mfa_enabled'])): ?>
+    <div class="card p-6 mt-6">
+        <h2 class="text-sm font-semibold">Verificación en dos pasos (MFA)</h2>
+        <p class="text-xs text-ink-muted mt-1">
+            Este usuario tiene MFA activa. Resetearla desactiva el segundo factor y revoca
+            todos sus equipos de confianza; tendrá que configurarla de nuevo.
+        </p>
+        <form method="POST" action="<?= base_url('admin/user/reset-mfa') ?>" class="mt-4"
+              onsubmit="return confirm('¿Resetear la MFA de este usuario? Se revocarán sus equipos de confianza.');">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="id" value="<?= (int)$user['id'] ?>">
+            <button type="submit" class="px-3 py-2 text-sm font-medium rounded-lg text-danger border border-line-strong hover:bg-muted transition-colors">
+                Resetear MFA y equipos
+            </button>
+        </form>
+    </div>
+    <?php endif; ?>
 </div>

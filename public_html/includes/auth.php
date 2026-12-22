@@ -171,29 +171,41 @@ class Auth
     }
 
     /** ¿Hay demasiados fallos recientes desde esta IP? */
-    public static function isRateLimited(?string $ip = null, int $max = 5, int $windowMinutes = 15): bool
+    public static function isRateLimited(?string $ip = null, int $max = 5, int $windowMinutes = 15, ?PDO $db = null): bool
     {
         $ip = $ip ?? self::clientIp();
         try {
-            $stmt = Database::getInstance()->prepare(
-                "SELECT COUNT(*) FROM login_attempts
-                 WHERE ip = ? AND success = 0 AND created_at > datetime('now', ?)"
-            );
-            $stmt->execute([$ip, '-' . max(1, $windowMinutes) . ' minutes']);
+            $db = $db ?? Database::getInstance();
+            // Solo cuentan los fallos posteriores al último acceso correcto de
+            // esa IP: un login bueno reinicia el contador sin borrar la
+            // auditoría que se ve en Seguridad.
+            $lastOk = $db->prepare("SELECT MAX(created_at) FROM login_attempts WHERE ip = ? AND success = 1");
+            $lastOk->execute([$ip]);
+            $since = $lastOk->fetchColumn();
+
+            $sql = "SELECT COUNT(*) FROM login_attempts
+                    WHERE ip = ? AND success = 0 AND created_at > datetime('now', ?)";
+            $params = [$ip, '-' . max(1, $windowMinutes) . ' minutes'];
+            if (is_string($since) && $since !== '') {
+                $sql .= " AND created_at > ?";
+                $params[] = $since;
+            }
+            $stmt = $db->prepare($sql);
+            $stmt->execute($params);
             return (int)$stmt->fetchColumn() >= $max;
         } catch (Throwable $e) {
             return false;
         }
     }
 
-    /** Limpia los intentos de una IP; solo tras autenticación completa. */
-    public static function clearLoginAttempts(?string $ip = null): void
+    /**
+     * Se conserva por compatibilidad, pero ya no borra la auditoría: el último
+     * acceso correcto marca el corte del rate limit (ver isRateLimited()).
+     */
+    public static function clearLoginAttempts(?string $ip = null, ?PDO $db = null): void
     {
-        try {
-            Database::query("DELETE FROM login_attempts WHERE ip = ?", [$ip ?? self::clientIp()]);
-        } catch (Throwable $e) {
-            // El login nunca falla por la contabilidad del throttle.
-        }
+        // Intencionadamente vacío: borrar los fallos dejaba la pantalla de
+        // Seguridad sin historial en cada login correcto.
     }
 
     /**
@@ -273,25 +285,28 @@ class Auth
             set_old_input(['username' => $_POST['username'] ?? '']);
             redirect(base_url('admin/login'));
         }
+        self::enforceMfaPolicy();
     }
 
     /**
      * Reabre la sesión desde la cookie de equipo de confianza (30 días).
      * Solo en peticiones de navegación GET/HEAD: un POST caducado conserva el
      * flujo actual (redirige al login) para no perder la validación CSRF.
+     * Devuelve true si reabrió la sesión.
      */
-    private static function restoreTrustedDevice(): void
+    public static function restoreTrustedDevice(): bool
     {
         if (PHP_SAPI === 'cli'
-            || !in_array((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'), ['GET', 'HEAD'], true)) {
-            return;
+            || !in_array((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'), ['GET', 'HEAD'], true)
+            || !empty($_SESSION['mfa_pending_user_id'])) {
+            return false;
         }
         $device = TrustedDevice::current();
         if ($device === null) {
-            if (!empty($_COOKIE[TrustedDevice::COOKIE])) {
-                TrustedDevice::clearCookie();
-            }
-            return;
+            // NO se borra la cookie: otra petición en vuelo puede acabar de
+            // escribir una nueva. Solo se borra en logout, cambio de contraseña,
+            // revocación explícita o al desactivar MFA.
+            return false;
         }
 
         $user = Database::fetchOne(
@@ -302,16 +317,18 @@ class Auth
         if (!$user) {
             TrustedDevice::revoke((int)$device['id'], (int)$device['user_id']);
             TrustedDevice::clearCookie();
-            return;
+            return false;
         }
 
-        // Rotación: el token anterior deja de valer en cuanto se usa.
+        // Rotación como máximo cada 24 h; si no toca, se conserva la cookie.
         $rotated = TrustedDevice::rotate(
             (int)$device['id'],
             self::clientIp(),
             (string)($_SERVER['HTTP_USER_AGENT'] ?? '')
         );
-        TrustedDevice::setCookie($rotated);
+        if ($rotated !== null) {
+            TrustedDevice::setCookieFor($rotated, $device);
+        }
 
         // No arrastrar estado de un login a medias a la sesión reabierta.
         unset(
@@ -325,6 +342,42 @@ class Auth
         );
 
         self::completeLogin($user, 'trusted_device');
+        return true;
+    }
+
+    /**
+     * Política opcional: MFA obligatorio para administradores con días de
+     * gracia. No se aplica en la propia pantalla de alta, Seguridad (donde se
+     * cambia la política), login ni logout.
+     */
+    private static function enforceMfaPolicy(): void
+    {
+        $path = (string)(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/');
+        foreach (['/mfa-setup', '/logout', '/login', '/admin/security'] as $skip) {
+            if (str_contains($path, $skip)) {
+                return;
+            }
+        }
+        $id = (int)self::id();
+        if ($id <= 0) {
+            return;
+        }
+        $user = Database::fetchOne(
+            "SELECT id, role, mfa_enabled, mfa_grace_started_at FROM users WHERE id = ?",
+            [$id]
+        );
+        if (!$user) {
+            return;
+        }
+        $enrollment = Mfa::enrollmentFor($user);
+        if (empty($enrollment['must_enroll'])) {
+            return;
+        }
+        if (is_ajax() || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')) {
+            json_response(['success' => false, 'error' => 'Activa la verificación en dos pasos (MFA) para seguir usando el panel.'], 403);
+        }
+        flash('warning', 'Has agotado el plazo para activar la verificación en dos pasos. Actívala para continuar.');
+        redirect(base_url('admin/mfa-setup'));
     }
 
     /**

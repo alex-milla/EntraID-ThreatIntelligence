@@ -83,6 +83,17 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
                        placeholder="123456" maxlength="20">
             </div>
 
+            <?php if (!empty($pendingDeviceTrusted)): ?>
+            <p class="text-xs text-ink-soft mb-4">
+                Este equipo ya es de confianza: no se te pedirá el código en los próximos 30 días.
+            </p>
+            <?php else: ?>
+            <label class="flex items-center gap-2 text-sm text-ink-muted mb-4">
+                <input type="checkbox" name="remember_device" value="1" <?= !empty($_SESSION['mfa_remember_device']) ? 'checked' : '' ?>>
+                Mantener la sesión iniciada en este equipo 30 días
+            </label>
+            <?php endif; ?>
+
             <button type="submit" class="btn w-full">
                 <i class="material-icons icon-16" aria-hidden="true">verified_user</i>
                 Verificar

@@ -54,6 +54,10 @@ $nSuspects = count($suspects ?? []);
 </div>
 <?php endif; ?>
 
+<?php
+$currentTrustedDeviceId = (int)($currentTrustedDeviceId ?? 0);
+$mfaPolicy = $mfaPolicy ?? ['required' => true, 'grace_days' => 14];
+?>
 <div class="card p-4 mb-6" id="mfa-card">
     <div class="flex items-start justify-between gap-3 flex-wrap">
         <div>
@@ -101,17 +105,24 @@ $nSuspects = count($suspects ?? []);
     </form>
     <?php endif; ?>
 
-    <?php if (!empty($mfaEnabled)): ?>
     <div class="mt-6 pt-4 border-t border-line">
         <div class="flex items-center justify-between gap-3 flex-wrap">
             <h4 class="text-sm font-semibold">Equipos de confianza</h4>
-            <?php if (!empty($trustedDevices)): ?>
-            <form method="POST" action="<?= base_url('admin/trusted-device/revoke') ?>">
-                <?= Csrf::field() ?>
-                <input type="hidden" name="all" value="1">
-                <button type="submit" class="text-xs text-danger hover:underline">Revocar todos</button>
-            </form>
-            <?php endif; ?>
+            <div class="flex items-center gap-3">
+                <?php if ($currentTrustedDeviceId === 0): ?>
+                <form method="POST" action="<?= base_url('admin/trusted-device/trust') ?>">
+                    <?= Csrf::field() ?>
+                    <button type="submit" class="text-xs text-brand-500 hover:underline">Confiar en este navegador</button>
+                </form>
+                <?php endif; ?>
+                <?php if (!empty($trustedDevices)): ?>
+                <form method="POST" action="<?= base_url('admin/trusted-device/revoke') ?>">
+                    <?= Csrf::field() ?>
+                    <input type="hidden" name="all" value="1">
+                    <button type="submit" class="text-xs text-danger hover:underline">Revocar todos</button>
+                </form>
+                <?php endif; ?>
+            </div>
         </div>
         <p class="text-xs text-ink-muted mt-1">
             Equipos que omiten el código MFA durante 30 días. Caducan solos y se revocan al cambiar la contraseña.
@@ -130,7 +141,12 @@ $nSuspects = count($suspects ?? []);
                 <tbody class="divide-y divide-line-subtle">
                     <?php foreach ($trustedDevices as $dev): ?>
                         <tr class="hover:bg-muted">
-                            <td class="px-3 py-2 font-mono text-xs"><?= e((string)($dev['last_ip'] ?? '—')) ?></td>
+                            <td class="px-3 py-2 font-mono text-xs">
+                                <?= e((string)($dev['last_ip'] ?? '—')) ?>
+                                <?php if ((int)$dev['id'] === $currentTrustedDeviceId): ?>
+                                    <span class="ml-1 inline-flex px-1.5 py-0.5 text-[10px] rounded-full bg-brand-100 dark:bg-brand-900 text-brand-700 dark:text-brand-300">Este equipo</span>
+                                <?php endif; ?>
+                            </td>
                             <td class="px-3 py-2 text-xs text-ink-muted"><?= e(format_date((string)($dev['last_used_at'] ?? $dev['created_at']))) ?></td>
                             <td class="px-3 py-2 text-xs text-ink-muted"><?= e(format_date((string)$dev['expires_at'])) ?></td>
                             <td class="px-3 py-2 text-right">
@@ -147,7 +163,26 @@ $nSuspects = count($suspects ?? []);
             </div>
         <?php endif; ?>
     </div>
-    <?php endif; ?>
+</div>
+
+<div class="card p-4 mb-6" id="mfa-policy">
+    <h3 class="text-sm font-semibold">Política de MFA para administradores</h3>
+    <p class="text-xs text-ink-muted mt-1">
+        Si está activa, los administradores sin MFA tienen días de gracia y después se les pide activarla.
+    </p>
+    <form method="POST" action="<?= base_url('admin/mfa/policy') ?>" class="mt-4 flex items-end gap-3 flex-wrap">
+        <?= Csrf::field() ?>
+        <label class="inline-flex items-center gap-2 text-sm">
+            <input type="checkbox" name="mfa_admin_required" value="1" <?= !empty($mfaPolicy['required']) ? 'checked' : '' ?> class="rounded border-line-strong text-brand-500 focus:ring-brand-500">
+            Exigir MFA a los administradores
+        </label>
+        <div>
+            <label class="block text-xs text-ink-muted mb-1">Días de gracia</label>
+            <input type="number" name="mfa_admin_grace_days" min="0" max="365" value="<?= (int)$mfaPolicy['grace_days'] ?>"
+                   class="w-24 px-3 py-2 rounded-lg border border-line-strong bg-input text-ink text-sm focus:ring-2 focus:ring-brand-500 outline-none">
+        </div>
+        <button type="submit" class="px-3 py-2 bg-muted hover:bg-surface-3 text-ink text-sm font-medium rounded-lg transition-colors">Guardar política</button>
+    </form>
 </div>
 
 <?php if (!empty($webauthnEnabled)): ?>

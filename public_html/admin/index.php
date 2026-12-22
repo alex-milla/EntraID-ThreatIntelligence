@@ -60,16 +60,34 @@ class AdminController
             redirect(base_url('admin'));
         }
 
-        // Cancelar un reto MFA pendiente.
-        if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['cancel'])) {
+        // Cancelar un reto MFA pendiente o «usar otra cuenta»: no se reabre por
+        // cookie en la siguiente carga.
+        if ($_SERVER['REQUEST_METHOD'] === 'GET' && (isset($_GET['cancel']) || isset($_GET['restart']))) {
             unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
+            $_SESSION['login_no_restore'] = 1;
             redirect(base_url('admin/login'));
+        }
+
+        // Una sesión caducada que aterriza en el login reabre por equipo de
+        // confianza (GET, sin reto pendiente y sin haber pedido reiniciar).
+        $noRestore = !empty($_SESSION['login_no_restore']);
+        unset($_SESSION['login_no_restore']);
+        if ($_SERVER['REQUEST_METHOD'] === 'GET' && !$noRestore && empty($_SESSION['mfa_pending_user_id'])) {
+            if (Auth::restoreTrustedDevice()) {
+                redirect(base_url('admin'));
+            }
         }
 
         $error = flash('error');
         $ip = Auth::clientIp();
         $ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
         $deviceTrusted = TrustedDevice::current() !== null;
+        $mfaPendingId = (int)($_SESSION['mfa_pending_user_id'] ?? 0);
+        $pendingDeviceTrusted = false;
+        if ($mfaPendingId > 0) {
+            $pendingDevice = TrustedDevice::current();
+            $pendingDeviceTrusted = $pendingDevice !== null && (int)$pendingDevice['user_id'] === $mfaPendingId;
+        }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Csrf::validateOrFail();
@@ -106,7 +124,7 @@ class AdminController
                     }
 
                     if ($step !== null || $usedRecovery) {
-                        $remember = !empty($_POST['remember_device']) || !empty($_SESSION['mfa_remember_device']);
+                        $remember = !empty($_POST['remember_device']);
                         unset($_SESSION['mfa_pending_user_id'], $_SESSION['mfa_attempts'], $_SESSION['mfa_remember_device']);
                         Auth::completeLogin($user, $usedRecovery ? 'mfa_recovery' : 'mfa');
                         if ($remember) {
@@ -151,10 +169,11 @@ class AdminController
             if ($deviceToken !== '') {
                 $device = TrustedDevice::verify($deviceToken);
                 if ($device !== null && (int)$device['user_id'] === (int)$user['id']) {
-                    TrustedDevice::setCookie(TrustedDevice::rotate((int)$device['id'], $ip, $ua));
+                    $rotated = TrustedDevice::rotate((int)$device['id'], $ip, $ua);
+                    if ($rotated !== null) {
+                        TrustedDevice::setCookieFor($rotated, $device);
+                    }
                     $deviceSkipped = true;
-                } elseif ($device === null) {
-                    TrustedDevice::clearCookie();
                 }
             }
 
@@ -180,6 +199,7 @@ class AdminController
             'webauthn'   => WebAuthn::enabled(),
             'mfaPending' => (int)($_SESSION['mfa_pending_user_id'] ?? 0) > 0,
             'deviceTrusted' => $deviceTrusted,
+            'pendingDeviceTrusted' => $pendingDeviceTrusted,
         ];
         extract($data);
         require VIEWS_PATH . '/admin/login.php';
@@ -304,16 +324,18 @@ class AdminController
         Csrf::validateOrFail();
 
         $userId = (int)Auth::id();
-        $step = self::verifyPasswordAndCode(
+        $check = self::verifyPasswordAndCode(
             $userId,
             (string)($_POST['password'] ?? ''),
             trim((string)($_POST['code'] ?? ''))
         );
 
-        if ($step === null) {
+        if ($check === null) {
             flash('error', 'Contraseña o código incorrectos.');
         } else {
-            Mfa::recordStep($userId, $step);
+            if ($check['step'] !== null) {
+                Mfa::recordStep($userId, (int)$check['step']);
+            }
             $codes = Mfa::generateRecoveryCodes();
             Mfa::storeRecoveryCodes($userId, $codes);
             $_SESSION['mfa_recovery_codes_once'] = $codes;
@@ -330,16 +352,18 @@ class AdminController
         Csrf::validateOrFail();
 
         $userId = (int)Auth::id();
-        $step = self::verifyPasswordAndCode(
+        $check = self::verifyPasswordAndCode(
             $userId,
             (string)($_POST['password'] ?? ''),
             trim((string)($_POST['code'] ?? ''))
         );
 
-        if ($step === null) {
+        if ($check === null) {
             flash('error', 'Contraseña o código incorrectos.');
         } else {
-            Mfa::recordStep($userId, $step);
+            if ($check['step'] !== null) {
+                Mfa::recordStep($userId, (int)$check['step']);
+            }
             Mfa::disable($userId);
             TrustedDevice::revokeAll($userId);
             TrustedDevice::clearCookie();
@@ -375,21 +399,76 @@ class AdminController
         redirect(base_url('admin/security'));
     }
 
-    /** Valida contraseña + código TOTP del usuario; devuelve el paso o null. */
-    private static function verifyPasswordAndCode(int $userId, string $password, string $code): ?int
+    /** Confía en este navegador (cookie de 30 días) desde Seguridad. */
+    public static function trustedDeviceTrust(): void
+    {
+        Auth::require();
+        Csrf::validateOrFail();
+
+        $token = TrustedDevice::create(
+            (int)Auth::id(),
+            Auth::clientIp(),
+            (string)($_SERVER['HTTP_USER_AGENT'] ?? '')
+        );
+        TrustedDevice::setCookie($token);
+        log_activity('auth.trusted_device_created', []);
+        flash('success', 'Este navegador ya es de confianza durante 30 días.');
+        redirect(base_url('admin/security'));
+    }
+
+    /** Guarda la política de MFA obligatorio para administradores. */
+    public static function mfaPolicySave(): void
+    {
+        Auth::requireAdmin();
+        Csrf::validateOrFail();
+
+        $required = !empty($_POST['mfa_admin_required']);
+        $graceDays = (int)($_POST['mfa_admin_grace_days'] ?? 14);
+        Mfa::setAdminPolicy($required, $graceDays);
+        log_activity('auth.mfa_policy_saved', ['required' => $required, 'grace_days' => $graceDays]);
+        flash('success', 'Política de MFA guardada.');
+        redirect(base_url('admin/security'));
+    }
+
+    /** Reset de MFA de un usuario por un admin (revoca sus equipos). */
+    public static function userResetMfa(): void
+    {
+        Auth::requireAdmin();
+        Csrf::validateOrFail();
+
+        $id = (int)($_POST['id'] ?? 0);
+        if ($id > 0) {
+            Mfa::disable($id);
+            TrustedDevice::revokeAll($id);
+            log_activity('admin.user_mfa_reset', ['user_id' => $id], Auth::id());
+            flash('success', 'MFA desactivado y equipos revocados. El usuario tendrá que configurarlo de nuevo.');
+        }
+        redirect(base_url('admin/user/edit?id=' . $id));
+    }
+
+    /**
+     * Valida contraseña + (TOTP o código de recuperación) del usuario.
+     * Devuelve ['step' => ?int, 'recovery' => bool] o null si algo falla.
+     * La contraseña se comprueba primero: un código de recuperación solo se
+     * consume con contraseña válida.
+     */
+    private static function verifyPasswordAndCode(int $userId, string $password, string $code): ?array
     {
         if (!Mfa::isEnabled($userId)) {
             return null;
         }
         $user = Database::fetchOne("SELECT password_hash FROM users WHERE id = ? LIMIT 1", [$userId]);
-        if (!$user) {
+        if (!$user || !Encryption::verifyPassword($password, (string)$user['password_hash'])) {
             return null;
         }
         $step = Mfa::verifyTotp(Mfa::secretFor($userId), $code, Mfa::lastStepFor($userId));
-        if ($step === null || !Encryption::verifyPassword($password, (string)$user['password_hash'])) {
-            return null;
+        if ($step !== null) {
+            return ['step' => $step, 'recovery' => false];
         }
-        return $step;
+        if (Mfa::consumeRecoveryCode($userId, $code)) {
+            return ['step' => null, 'recovery' => true];
+        }
+        return null;
     }
 
     /**
@@ -731,6 +810,13 @@ class AdminController
         }
 
         Database::query("DELETE FROM users WHERE id = ?", [$id]);
+        // Sin FK: limpiar a mano los factores del usuario borrado.
+        try {
+            Database::query("DELETE FROM trusted_devices WHERE user_id = ?", [$id]);
+            Database::query("DELETE FROM mfa_recovery_codes WHERE user_id = ?", [$id]);
+        } catch (Throwable $e) {
+            // Las tablas pueden no existir en una instalación muy antigua.
+        }
         flash('success', 'Usuario eliminado');
         redirect(base_url('admin/users'));
     }
@@ -1638,6 +1724,10 @@ class AdminController
         $mfaRecoveryCodes = $_SESSION['mfa_recovery_codes_once'] ?? null;
         unset($_SESSION['mfa_recovery_codes_once']);
 
+        // v0.4.29.23: política de MFA obligatorio y equipo actual.
+        $mfaPolicy = Mfa::adminPolicy();
+        $currentTrustedDeviceId = (int)(TrustedDevice::current()['id'] ?? 0);
+
         require VIEWS_PATH . '/layout/header.php';
         require VIEWS_PATH . '/layout/sidebar.php';
         require VIEWS_PATH . '/admin/security.php';
@@ -2152,7 +2242,10 @@ $adminRoutes = [
         'mfa-setup'        => 'mfaSetup',
         'mfa/recovery-regenerate' => 'mfaRecoveryRegenerate',
         'mfa/disable'      => 'mfaDisable',
+        'mfa/policy'       => 'mfaPolicySave',
         'trusted-device/revoke' => 'trustedDeviceRevoke',
+        'trusted-device/trust'  => 'trustedDeviceTrust',
+        'user/reset-mfa'   => 'userResetMfa',
         'tenant/edit'      => 'tenantEdit',
         'tenant/delete'    => 'tenantDelete',
         'tenant/toggle'    => 'tenantToggle',

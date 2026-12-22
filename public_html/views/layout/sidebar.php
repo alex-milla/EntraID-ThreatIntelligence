@@ -37,6 +37,18 @@ $isDashboard = str_contains($currentPath, '/admin')
     && !str_contains($currentPath, '/admin/updates')
     && !str_contains($currentPath, '/admin/change-password');
 
+// Aviso de gracia de MFA para administradores (política opcional).
+$mfaGrace = null;
+if (Auth::check()) {
+    $mfaGraceRow = Database::fetchOne(
+        "SELECT id, role, mfa_enabled, mfa_grace_started_at FROM users WHERE id = ?",
+        [(int)Auth::id()]
+    );
+    if ($mfaGraceRow) {
+        $mfaGrace = Mfa::enrollmentFor($mfaGraceRow);
+    }
+}
+
 $adminItems = [
     ['key' => 'tenants',     'url' => base_url('admin/tenants'),          'icon' => 'business',      'label' => 'Tenants'],
     ['key' => 'graph',       'url' => base_url('modules/graph_connector'),'icon' => 'link',          'label' => 'Conexión Graph'],
@@ -244,3 +256,10 @@ $adminOpen = $adminOpen
     <!-- Contenido de la página -->
     <main class="app-main">
         <div class="page-container">
+        <?php if (!empty($mfaGrace['required']) && empty($mfaGrace['must_enroll'])): ?>
+            <div class="alert alert-warning mb-4">
+                Te quedan <strong><?= (int)$mfaGrace['grace_left'] ?> día<?= (int)$mfaGrace['grace_left'] === 1 ? '' : 's' ?></strong>
+                para activar la verificación en dos pasos (MFA) como administrador.
+                <a href="<?= base_url('admin/mfa-setup') ?>" class="underline">Actívala ahora</a>.
+            </div>
+        <?php endif; ?>
