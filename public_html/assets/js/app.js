@@ -43,6 +43,10 @@
             btn.setAttribute('aria-label', label);
             btn.setAttribute('title', label);
         });
+        document.querySelectorAll('[data-theme-set]').forEach(function (btn) {
+            var want = btn.getAttribute('data-theme-set');
+            btn.setAttribute('aria-pressed', want === (dark ? 'dark' : 'light') ? 'true' : 'false');
+        });
     }
 
     App.setThemeCookie = function (theme) {
@@ -60,13 +64,19 @@
         paint();
     };
 
+    /** Fija un tema concreto ('light' u 'dark') y lo persiste. */
+    App.setTheme = function (theme) {
+        theme = (theme === 'dark' || theme === 'light') ? theme : 'auto';
+        try { localStorage.setItem(STORAGE_KEY, theme); } catch (e) { /* sin persistencia */ }
+        App.applyTheme(theme);
+        return theme;
+    };
+
     /** Ciclo claro -> oscuro -> auto -> claro (comportamiento histórico). */
     App.toggleTheme = function () {
         var order = ['light', 'dark', 'auto'];
         var next = order[(order.indexOf(storedTheme()) + 1) % order.length];
-        try { localStorage.setItem(STORAGE_KEY, next); } catch (e) { /* sin persistencia */ }
-        App.applyTheme(next);
-        return next;
+        return App.setTheme(next);
     };
 
     // Mantener el comportamiento del sistema en modo auto
@@ -488,6 +498,12 @@
 
         // Toggle de tema por delegación
         document.addEventListener('click', function (e) {
+            var set = e.target.closest ? e.target.closest('[data-theme-set]') : null;
+            if (set) {
+                e.preventDefault();
+                App.setTheme(set.getAttribute('data-theme-set'));
+                return;
+            }
             var btn = e.target.closest ? e.target.closest('[data-theme-toggle]') : null;
             if (!btn) { return; }
             e.preventDefault();
@@ -523,6 +539,7 @@
     };
     window.appPrompt = App.prompt;
     window.applyTheme = App.applyTheme;
+    window.setTheme = App.setTheme;
     window.toggleTheme = App.toggleTheme;
     window.downloadFile = App.downloadFile;
 

@@ -37,11 +37,19 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
     </script>
 </head>
 <body class="ui-v2 min-h-screen antialiased">
-<div class="min-h-screen flex items-center justify-center px-4 py-10">
+<div class="login-page min-h-screen flex items-center justify-center px-4 py-10">
+    <div class="theme-switch login-theme-switch" role="group" aria-label="Tema de la interfaz">
+        <button type="button" data-login-theme="light" aria-pressed="false" aria-label="Tema claro" title="Tema claro">
+            <i class="material-icons" aria-hidden="true">light_mode</i>
+        </button>
+        <button type="button" data-login-theme="dark" aria-pressed="false" aria-label="Tema oscuro" title="Tema oscuro">
+            <i class="material-icons" aria-hidden="true">dark_mode</i>
+        </button>
+    </div>
     <div class="w-full max-w-sm">
         <!-- Marca -->
         <div class="text-center mb-8">
-            <div class="inline-flex items-center justify-center w-16 h-16 rounded-card bg-brand-500 mb-4 text-white">
+            <div class="login-logo inline-flex items-center justify-center w-16 h-16 rounded-card bg-brand-500 mb-4 text-white">
                 <i class="material-icons icon-32" aria-hidden="true">security</i>
             </div>
             <h1 class="text-2xl font-bold text-ink m-0"><?= e(APP_NAME) ?></h1>
@@ -50,7 +58,7 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
 
         <!-- Formulario -->
         <?php if (!empty($mfaPending)): ?>
-        <form method="POST" action="<?= base_url('admin/login') ?>" class="card p-6">
+        <form method="POST" action="<?= base_url('admin/login') ?>" class="card login-card p-6">
             <?= Csrf::field() ?>
             <input type="hidden" name="action" value="verify_mfa">
 
@@ -104,7 +112,7 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
             </a>
         </form>
         <?php else: ?>
-        <form method="POST" action="<?= base_url('admin/login') ?>" class="card p-6">
+        <form method="POST" action="<?= base_url('admin/login') ?>" class="card login-card p-6">
             <?= Csrf::field() ?>
 
             <?php if (!empty($error)): ?>
@@ -202,5 +210,33 @@ $__assetVersion = defined('APP_VERSION') ? APP_VERSION : '1';
 })();
 </script>
 <?php endif; ?>
+<script nonce="<?= defined('CSP_NONCE') ? e(CSP_NONCE) : '' ?>">
+(function () {
+    var btns = document.querySelectorAll('[data-login-theme]');
+    if (!btns.length) { return; }
+    function current() {
+        return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    }
+    function paint() {
+        var c = current();
+        btns.forEach(function (b) {
+            b.setAttribute('aria-pressed', b.getAttribute('data-login-theme') === c ? 'true' : 'false');
+        });
+    }
+    btns.forEach(function (b) {
+        b.addEventListener('click', function () {
+            var theme = b.getAttribute('data-login-theme') === 'dark' ? 'dark' : 'light';
+            var root = document.documentElement;
+            root.classList.toggle('dark', theme === 'dark');
+            root.setAttribute('data-theme', theme);
+            try { localStorage.setItem('theme', theme); } catch (e) { /* sin persistencia */ }
+            document.cookie = 'eiti_theme=' + theme + '; path=/; max-age=31536000; SameSite=Lax'
+                + (window.location.protocol === 'https:' ? '; Secure' : '');
+            paint();
+        });
+    });
+    paint();
+})();
+</script>
 </body>
 </html>

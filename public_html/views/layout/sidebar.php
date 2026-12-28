@@ -214,20 +214,24 @@ $adminOpen = $adminOpen
         </div>
 
         <div class="app-header-actions">
-            <!-- Tema -->
-            <button type="button" class="icon-btn theme-toggle" data-theme-toggle
-                    aria-label="Cambiar tema" title="Cambiar tema">
-                <i class="material-icons icon-20" aria-hidden="true">dark_mode</i>
-            </button>
+            <!-- Tema: conmutador explícito Claro / Oscuro -->
+            <div class="theme-switch" role="group" aria-label="Tema de la interfaz">
+                <button type="button" data-theme-set="light" aria-pressed="false" aria-label="Tema claro" title="Tema claro">
+                    <i class="material-icons" aria-hidden="true">light_mode</i>
+                </button>
+                <button type="button" data-theme-set="dark" aria-pressed="false" aria-label="Tema oscuro" title="Tema oscuro">
+                    <i class="material-icons" aria-hidden="true">dark_mode</i>
+                </button>
+            </div>
 
             <!-- Menú de usuario -->
             <div class="relative" data-user-menu>
                 <button type="button" id="account-menu-button" class="user-menu"
                         data-user-menu-toggle aria-expanded="false" aria-controls="account-dropdown">
-                    <?= icon('person', 18, 'text-ink-muted') ?>
+                    <?= icon('person', 18) ?>
                     <span class="hide-on-small-only"><?= e($currentUser['display_name'] ?? $currentUser['username'] ?? '') ?></span>
                     <span class="role-chip"><?= e($currentUser['role'] ?? 'user') ?></span>
-                    <?= icon('arrow_drop_down', 18, 'text-ink-muted') ?>
+                    <?= icon('arrow_drop_down', 18) ?>
                 </button>
 
                 <ul id="account-dropdown" class="user-menu-panel" hidden>

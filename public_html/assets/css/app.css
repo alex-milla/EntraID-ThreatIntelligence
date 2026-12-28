@@ -23,25 +23,25 @@
     --brand-900: #7c2d12;
     --brand-950: #431407;
 
-    /* --- Superficies, texto y bordes --- */
-    --bg:             #f9fafb;
+    /* --- Superficies, texto y bordes (paleta fría y suave estilo OPNsense) --- */
+    --bg:             #edf1f5;
     --surface:        #ffffff;
-    --surface-2:      #f1f5f9;
-    --surface-3:      #e5e7eb;
-    --text:           #111827;
-    --text-muted:     #6b7280;
-    --text-soft:      #9ca3af;
-    --border:         #e5e7eb;
-    --border-subtle:  #f3f4f6;
-    --border-strong:  #d1d5db;
+    --surface-2:      #f4f6f9;
+    --surface-3:      #e6ecf2;
+    --text:           #1f2a37;
+    --text-muted:     #5b6b7c;
+    --text-soft:      #8a99aa;
+    --border:         #d5dde6;
+    --border-subtle:  #e8edf2;
+    --border-strong:  #b9c5d2;
     --input-bg:       #ffffff;
-    --input-border:   #d1d5db;
+    --input-border:   #b9c5d2;
 
     /* --- Acción primaria --- */
     --primary:        #ea580c;
     --primary-hover:  #c2410c;
-    --primary-soft:   #fff7ed;
-    --primary-border: #fed7aa;
+    --primary-soft:   #fff4ea;
+    --primary-border: #fdba74;
     --on-primary:     #ffffff;
     --link:           #c2410c;
     --focus:          #f97316;
@@ -49,10 +49,16 @@
 
     /* --- Navegación (shell) --- */
     --nav-bg:     #ffffff;
-    --nav-text:   #111827;
-    --nav-muted:  #6b7280;
-    --nav-active: #fff7ed;
-    --nav-border: #e5e7eb;
+    --nav-text:   #23303e;
+    --nav-muted:  #5b6b7c;
+    --nav-active: #fff3e8;
+    --nav-border: #dbe2ea;
+    --header-bg:     #2f4256;
+    --header-text:   #f4f8fb;
+    --header-muted:  rgba(244, 248, 251, 0.72);
+    --header-border: #223243;
+    --table-head-bg: #f1f4f8;
+    --card-shadow:   0 1px 2px rgba(16, 24, 40, 0.06);
 
     /* --- Semánticos (texto / fondo / borde) --- */
     --success:        #15803d;
@@ -73,10 +79,13 @@
     --danger-solid:       #dc2626;
     --danger-solid-hover: #b91c1c;
 
-    /* --- Radios --- */
-    --radius-card:    0.75rem;
-    --radius-control: 0.5rem;
-    --radius-tab:     0.375rem;
+    /* --- Radios (compactos, como OPNsense) --- */
+    --radius-card:    4px;
+    --radius-control: 4px;
+    --radius-tab:     3px;
+    --radius-md:      4px;
+    --radius-lg:      4px;
+    --radius-xl:      6px;
 
     /* --- Tipografía --- */
     --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
@@ -110,33 +119,39 @@
    ============================================================ */
 .dark,
 [data-theme="dark"] {
-    --bg:             #111827;
-    --surface:        #0f172a;
-    --surface-2:      #1e293b;
-    --surface-3:      #334155;
-    --text:           #ffffff;
-    --text-muted:     #9ca3af;
-    --text-soft:      #6b7280;
-    --border:         #374151;
-    --border-subtle:  rgba(55, 65, 81, 0.5);
-    --border-strong:  #4b5563;
-    --input-bg:       #1e293b;
-    --input-border:   #4b5563;
+    --bg:             #131a22;
+    --surface:        #1b2430;
+    --surface-2:      #222d3a;
+    --surface-3:      #2d3a49;
+    --text:           #e6edf5;
+    --text-muted:     #9fb0c2;
+    --text-soft:      #72859a;
+    --border:         #334253;
+    --border-subtle:  #273342;
+    --border-strong:  #465a6f;
+    --input-bg:       #17202a;
+    --input-border:   #3c4d60;
 
     --primary:        #fb923c;
     --primary-hover:  #fdba74;
-    --primary-soft:   #431407;
-    --primary-border: #7c2d12;
+    --primary-soft:   #3a2414;
+    --primary-border: #7c3a16;
     --on-primary:     #1c1207;
     --link:           #fdba74;
-    --focus:          #f97316;
-    --unread-bg:      #431407;
+    --focus:          #fb923c;
+    --unread-bg:      #3a2414;
 
-    --nav-bg:     #0f172a;
-    --nav-text:   #ffffff;
-    --nav-muted:  #9ca3af;
-    --nav-active: #431407;
-    --nav-border: #1e293b;
+    --nav-bg:     #18212b;
+    --nav-text:   #e6edf5;
+    --nav-muted:  #9fb0c2;
+    --nav-active: #3a2a1c;
+    --nav-border: #2a3644;
+    --header-bg:     #0f171f;
+    --header-text:   #f1f6fb;
+    --header-muted:  rgba(241, 246, 251, 0.68);
+    --header-border: #0a1016;
+    --table-head-bg: #212c38;
+    --card-shadow:   0 1px 2px rgba(0, 0, 0, 0.28);
 
     --success:        #86efac;
     --success-bg:     rgba(20, 83, 45, 0.3);
@@ -656,7 +671,40 @@ button .material-icons {
 }
 
 /* ============================================================
-    5. MOVIMIENTO REDUCIDO (v0.4.28.15)
+   5 bis. LOGIN — aspecto OPNsense (tarjeta plana con acento naranja)
+   ============================================================ */
+.login-page {
+    background: var(--bg);
+}
+.login-card {
+    border-top: 3px solid var(--brand-500);
+    box-shadow: 0 8px 26px rgba(16, 24, 40, .09);
+}
+.login-logo {
+    border-radius: var(--radius-card);
+}
+.login-theme-switch {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 5;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--card-shadow);
+}
+.login-theme-switch button {
+    color: var(--text-muted);
+}
+.login-theme-switch button:hover {
+    color: var(--text);
+}
+.login-theme-switch button[aria-pressed="true"] {
+    background: var(--brand-500);
+    color: #fff;
+}
+
+/* ============================================================
+   5. MOVIMIENTO REDUCIDO (v0.4.28.15)
     Modern Web Guidance: respetar prefers-reduced-motion.
     ============================================================ */
 @media (prefers-reduced-motion: reduce) {
