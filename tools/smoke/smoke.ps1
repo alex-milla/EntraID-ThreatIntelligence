@@ -63,6 +63,7 @@ $routes = @(
     '/index.php/modules/remediation',
     '/index.php/modules/exposed_report',
     '/index.php/modules/cve?tab=catalog',
+    '/index.php/modules/cve?tab=feed',
     '/index.php/modules/cve?tab=software',
     '/index.php/modules/cve?tab=reports',
     '/index.php/modules/cve?tab=import',

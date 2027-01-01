@@ -118,20 +118,10 @@ class Module_Cve extends BaseModule
         Auth::require();
 
         $isAdmin = Auth::isAdmin();
-        // v0.3.21 — si hay empresas con seguimiento, la mesa de trabajo es la
-        // entrada por defecto. Sin empresas se mantiene el catálogo para no
-        // dejar una pantalla vacía. Los enlaces con ?tab= no cambian.
+        // v0.4.29.26 — sin ?tab= se abre siempre el Catálogo (es la primera
+        // pestaña del módulo). Los enlaces con ?tab= siguen mandando igual.
         $tabParam = (string)($_GET['tab'] ?? '');
-        $tab = in_array($tabParam, ['software', 'reports', 'import', 'vm'], true) ? $tabParam : 'catalog';
-        if ($tabParam === '') {
-            try {
-                if (CveDatabase::fetchOne("SELECT id FROM software_groups WHERE kind = 'company' LIMIT 1") !== null) {
-                    $tab = 'vm';
-                }
-            } catch (Throwable $e) {
-                $tab = 'catalog';
-            }
-        }
+        $tab = in_array($tabParam, ['catalog', 'vm', 'software', 'feed', 'reports', 'import'], true) ? $tabParam : 'catalog';
         $showImportForm = $isAdmin && $tab === 'software' && isset($_GET['import']);
         $selectedGroup = (int)($_GET['group'] ?? 0);
         $q = trim((string)($_GET['q'] ?? ''));

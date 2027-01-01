@@ -81,9 +81,11 @@ try {
     $companyId = [int](Probe @('company', 'E2E VM')).id
     Check 'E2E: empresa creada' ($companyId -gt 0) "id=$companyId"
 
-    # --- con empresas, la entrada del módulo es la mesa de trabajo ---
+    # --- v0.4.29.26: la entrada del módulo es el Catálogo (primera pestaña) ---
     $defaultPage = Invoke-WebRequest -Uri "$base/index.php/modules/cve" -WebSession $ws -UseBasicParsing -TimeoutSec 30
-    Check 'E2E navegación: mesa de trabajo por defecto' ($defaultPage.Content -match 'Mesa de trabajo de vulnerabilidades') 'no abre la mesa de trabajo'
+    Check 'E2E navegación: catálogo por defecto' ($defaultPage.Content -match 'Catálogo de CVEs') 'no abre el catálogo'
+    $vmExplicit = Invoke-WebRequest -Uri "$base/index.php/modules/cve?tab=vm" -WebSession $ws -UseBasicParsing -TimeoutSec 30
+    Check 'E2E navegación: ?tab=vm abre la mesa de trabajo' ($vmExplicit.Content -match 'Mesa de trabajo de vulnerabilidades') 'no abre la mesa de trabajo'
 
     # --- fixture CSV (datos sintéticos) ---
     $csvPath = Join-Path $tmp 'tvm-1.csv'
