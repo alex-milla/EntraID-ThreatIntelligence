@@ -770,13 +770,21 @@ class CveSync
      */
     public function syncEpss(): array
     {
-        $body = $this->client()->downloadEpssCsv();
-        $isGzip = str_starts_with($body, "\x1f\x8b");
-        $file = CACHE_PATH . ($isGzip ? '/epss_scores-current.csv.gz' : '/epss_scores-current.csv');
         if (!is_dir(CACHE_PATH)) {
             mkdir(CACHE_PATH, 0750, true);
         }
-        if (@file_put_contents($file, $body) === false) {
+        $tmp = CACHE_PATH . '/epss_scores-current.csv.part';
+        $this->client()->downloadEpssToFile($tmp);
+
+        // Detectar gzip por los bytes mágicos y dejar el fichero con su extensión.
+        $fhMagic = @fopen($tmp, 'rb');
+        $magic = $fhMagic !== false ? (string)fread($fhMagic, 2) : '';
+        if ($fhMagic !== false) {
+            fclose($fhMagic);
+        }
+        $isGzip = $magic === "\x1f\x8b";
+        $file = CACHE_PATH . ($isGzip ? '/epss_scores-current.csv.gz' : '/epss_scores-current.csv');
+        if (!@rename($tmp, $file)) {
             throw new RuntimeException('No se pudo escribir el CSV de EPSS en caché.');
         }
 
@@ -1007,16 +1015,46 @@ class CveSync
                         ->withMaxRetries(2);
                 }
 
+                $pageTotal = 0;
+                $pageCount = 0;
+                $pageStats = ['inserted' => 0, 'updated' => 0, 'skipped' => 0];
+                $batch = [];
+                $batchSize = 50;
+                $flushBatch = function () use (&$batch, &$pageStats): void {
+                    if ($batch === []) {
+                        return;
+                    }
+                    $stats = CveDatabase::transaction(function (PDO $db) use ($batch): array {
+                        return $this->processPage($db, $batch);
+                    });
+                    $pageStats['inserted'] += (int)$stats['inserted'];
+                    $pageStats['updated']  += (int)$stats['updated'];
+                    $pageStats['skipped']  += (int)$stats['skipped'];
+                    $batch = [];
+                };
+
                 try {
-                    $page = $stepClient->nvdPage(
+                    // Streaming a fichero + elementos uno a uno: la página de
+                    // NVD ya no se decodifica entera en memoria (un array de
+                    // 2.000 CVEs puede superar 200 MB en hosting compartido).
+                    $pageMeta = $stepClient->streamNvdPage(
                         (int)$state['cursor'],
                         $pageSize,
                         $pubStart !== null ? (string)$pubStart : null,
                         $pubEnd !== null ? (string)$pubEnd : null,
                         $lastModStart !== null ? (string)$lastModStart : null,
                         $lastModEnd !== null ? (string)$lastModEnd : null,
-                        $virtual !== null ? (string)$virtual : null
+                        $virtual !== null ? (string)$virtual : null,
+                        function (array $vuln) use (&$batch, $flushBatch, $batchSize): void {
+                            $batch[] = $vuln;
+                            if (count($batch) >= $batchSize) {
+                                $flushBatch();
+                            }
+                        }
                     );
+                    $flushBatch();
+                    $pageTotal = (int)($pageMeta['total'] ?? 0);
+                    $pageCount = (int)($pageMeta['count'] ?? 0);
                 } catch (Throwable $e) {
                     // Timeout de transferencia: bien por tope de tiempo
                     // ("timed out ... with N bytes received") o bien por
@@ -1073,15 +1111,8 @@ class CveSync
                     continue;
                 }
 
-                $vulns = $page['vulnerabilities'];
-                $pageCount = count($vulns);
-
-                $pageStats = CveDatabase::transaction(function (PDO $db) use ($vulns): array {
-                    return $this->processPage($db, $vulns);
-                });
-
                 $cursor = (int)$state['cursor'] + $pageCount;
-                $total = (int)$page['total'];
+                $total = $pageTotal;
                 $processed = (int)$state['processed'] + $pageCount;
                 $inserted = (int)$state['inserted'] + (int)$pageStats['inserted'];
                 $updated = (int)$state['updated'] + (int)$pageStats['updated'];
@@ -2657,12 +2688,31 @@ class CveSync
 
     private function clampPageSize(int $size): int
     {
+        return self::pageSizeForMemory($size, $this->memoryLimitBytes());
+    }
+
+    /**
+     * Tamaño de página según el memory_limit del proceso (puro, testeable).
+     *
+     * El streaming de CveClient::streamNvdPage ya evita cargar la página
+     * entera, pero en hosting compartido conviene además acotar el lote:
+     * <128 MB → 100 · <256 MB → 250 · <512 MB → 500 · ≥512 MB → el máximo.
+     */
+    public static function pageSizeForMemory(int $configured, int $memoryBytes): int
+    {
         $max = defined('CVE_NVD_MAX_PAGE_SIZE') ? (int)CVE_NVD_MAX_PAGE_SIZE : 2000;
-        $size = max(1, min($max, $size));
-        $limit = $this->memoryLimitBytes();
-        $guard = defined('CVE_PAGE_SIZE_MEMORY_GUARD') ? (int)CVE_PAGE_SIZE_MEMORY_GUARD : 268435456;
-        if ($limit > 0 && $limit < $guard) {
-            $size = min($size, 1000);
+        $size = max(1, min($max, $configured));
+        if ($memoryBytes <= 0) {
+            return $size;
+        }
+        if ($memoryBytes < 134217728) {       // < 128 MB
+            return min($size, 100);
+        }
+        if ($memoryBytes < 268435456) {       // < 256 MB
+            return min($size, 250);
+        }
+        if ($memoryBytes < 536870912) {       // < 512 MB
+            return min($size, 500);
         }
         return $size;
     }

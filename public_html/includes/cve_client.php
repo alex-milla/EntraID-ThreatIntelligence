@@ -444,6 +444,221 @@ class CveClient
     }
 
     /**
+     * Descarga una página de NVD a un fichero temporal y entrega cada
+     * vulnerabilidad a $onVulnerability (sin materializar la página entera).
+     *
+     * Misma URL, reintentos y backoff que nvdPage(), pero la memoria queda
+     * acotada a un CVE cada vez: es la ruta que usa CveSync::runChunk() para
+     * que una página de 2.000 CVEs no agote memory_limit en hosting compartido.
+     *
+     * @return array{total:int,count:int,timestamp:?string}
+     */
+    public function streamNvdPage(
+        int $startIndex,
+        int $pageSize,
+        ?string $pubStart,
+        ?string $pubEnd,
+        ?string $lastModStart,
+        ?string $lastModEnd,
+        ?string $virtualMatchString,
+        callable $onVulnerability
+    ): array {
+        if (!self::isSafeUrl($this->nvdUrl)) {
+            throw new RuntimeException('URL de NVD no válida (se requiere HTTPS público).');
+        }
+        $pageSize = max(1, min(2000, $pageSize));
+        $params = [
+            'resultsPerPage' => $pageSize,
+            'startIndex'     => max(0, $startIndex),
+        ];
+        if ($pubStart !== null && $pubEnd !== null) {
+            $params['pubStartDate'] = $pubStart;
+            $params['pubEndDate'] = $pubEnd;
+        }
+        if ($lastModStart !== null && $lastModEnd !== null) {
+            $params['lastModStartDate'] = $lastModStart;
+            $params['lastModEndDate'] = $lastModEnd;
+        }
+        if ($virtualMatchString !== null && $virtualMatchString !== '') {
+            $params['virtualMatchString'] = $virtualMatchString;
+        }
+        $sep = str_contains($this->nvdUrl, '?') ? '&' : '?';
+        $url = $this->nvdUrl . $sep . http_build_query($params) . '&noRejected';
+        $headers = ['Accept: application/json'];
+        if ($this->nvdKey !== '') {
+            $headers[] = 'apiKey: ' . $this->nvdKey;
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'nvdpage');
+        if ($tmp === false) {
+            throw new RuntimeException('No se pudo crear el fichero temporal para la página de NVD.');
+        }
+        try {
+            $attempts = max(1, $this->maxRetries);
+            $slept = 0;
+            $last = ['http' => 0, 'headers' => [], 'error' => null, 'bytes' => 0];
+            for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+                $this->lastNvdAttempts = $attempt;
+                $this->throttleNvd(true);
+                try {
+                    @file_put_contents($tmp, '');
+                    $res = $this->downloadToFile($url, $tmp, $headers, $this->nvdTimeout, false, true);
+                    $last = $res;
+                } catch (Throwable $e) {
+                    $last = ['http' => 0, 'headers' => [], 'error' => $e->getMessage(), 'bytes' => 0];
+                }
+                $http = (int)$last['http'];
+                $message = (string)($last['error'] ?? '');
+                $permanent = $http === 0 && str_contains($message, 'URL de NVD no válida');
+                $retryable = !$permanent && ($http === 429 || $http === 0 || $http >= 500);
+                if (!$retryable || $attempt === $attempts) {
+                    break;
+                }
+                $retryAfter = (int)($last['headers']['retry-after'] ?? 0);
+                if ($http === 429) {
+                    $this->nvdRequestTimes = [];
+                }
+                $remainingBudget = 45 - $slept;
+                if ($remainingBudget <= 0) {
+                    break;
+                }
+                $backoff = $retryAfter > 0 ? $retryAfter : (10 * $attempt);
+                $backoff = max(5, min(45, $backoff, $remainingBudget));
+                sleep($backoff);
+                $slept += $backoff;
+            }
+
+            if ((int)$last['http'] !== 200) {
+                $attemptsUsed = max(1, $this->lastNvdAttempts);
+                if ((int)$last['http'] === 0) {
+                    $detail = trim((string)($last['error'] ?? ''));
+                    throw new RuntimeException(
+                        'No se pudo conectar con NVD tras ' . $attemptsUsed . ' intento(s): '
+                        . ($detail !== '' ? $detail : 'error de red')
+                    );
+                }
+                $detail = trim(strip_tags((string)@file_get_contents($tmp, false, null, 0, 500)));
+                $message = 'NVD respondió HTTP ' . (int)$last['http'] . ' tras ' . $attemptsUsed . ' intento(s)';
+                if ((int)$last['http'] === 403 || (int)$last['http'] === 401) {
+                    $message .= ' (API key inválida o sin permisos)';
+                } elseif ((int)$last['http'] === 429) {
+                    $message .= ' (rate limit; configura una API key de NVD)';
+                }
+                if ($detail !== '') {
+                    $message .= ': ' . $detail;
+                }
+                throw new RuntimeException($message);
+            }
+
+            $meta = CveJsonStream::items($tmp, 'vulnerabilities', static function (array $vuln) use ($onVulnerability): void {
+                $onVulnerability($vuln);
+            });
+            return [
+                'total'     => (int)($meta['scalars']['totalResults'] ?? 0),
+                'count'     => (int)$meta['count'],
+                'timestamp' => isset($meta['scalars']['timestamp']) ? (string)$meta['scalars']['timestamp'] : null,
+            ];
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    /**
+     * Descarga una URL a un fichero escribiendo por bloques (CURLOPT_FILE).
+     * No devuelve el cuerpo en memoria. Devuelve status, bytes y cabeceras.
+     *
+     * @return array{http:int,bytes:int,headers:array<string,string>,error:?string}
+     */
+    public function downloadToFile(
+        string $url,
+        string $dest,
+        array $headers = [],
+        int $timeout = 120,
+        bool $follow = true,
+        bool $acceptEncoding = false
+    ): array {
+        if (!self::isSafeUrl($url)) {
+            throw new RuntimeException('URL no válida (se requiere HTTPS público).');
+        }
+        if (!function_exists('curl_init')) {
+            $ctx = stream_context_create([
+                'http' => ['timeout' => max(5, $timeout), 'follow_location' => $follow ? 1 : 0],
+                'ssl'  => ['verify_peer' => true, 'verify_peer_name' => true],
+            ]);
+            $in = @fopen($url, 'rb', false, $ctx);
+            if ($in === false) {
+                throw new RuntimeException('No se pudo descargar (sin cURL).');
+            }
+            $out = @fopen($dest, 'wb');
+            if ($out === false) {
+                fclose($in);
+                throw new RuntimeException('No se pudo abrir el fichero de destino.');
+            }
+            $bytes = stream_copy_to_stream($in, $out);
+            fclose($in);
+            fclose($out);
+            $http = 0;
+            foreach ($http_response_header ?? [] as $line) {
+                if (preg_match('#^HTTP/\S+\s+(\d{3})#', (string)$line, $m)) {
+                    $http = (int)$m[1];
+                }
+            }
+            if ($bytes === false) {
+                throw new RuntimeException('Error copiando la descarga al fichero.');
+            }
+            return ['http' => $http, 'bytes' => (int)$bytes, 'headers' => [], 'error' => null];
+        }
+
+        $fh = @fopen($dest, 'wb');
+        if ($fh === false) {
+            throw new RuntimeException('No se pudo abrir el fichero de destino.');
+        }
+        $responseHeaders = [];
+        $ch = curl_init($url);
+        $opts = [
+            CURLOPT_FILE           => $fh,
+            CURLOPT_FOLLOWLOCATION => $follow,
+            CURLOPT_MAXREDIRS      => 3,
+            CURLOPT_TIMEOUT        => max(5, $timeout),
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_LOW_SPEED_LIMIT => 256,
+            CURLOPT_LOW_SPEED_TIME => 30,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_USERAGENT      => 'EntraID-TI-CVE/1.0',
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_HEADERFUNCTION => function ($ch, string $header) use (&$responseHeaders): int {
+                $length = strlen($header);
+                $parts = explode(':', $header, 2);
+                if (count($parts) === 2) {
+                    $responseHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+                }
+                return $length;
+            },
+        ];
+        if ($acceptEncoding) {
+            $opts[CURLOPT_ENCODING] = '';
+        }
+        curl_setopt_array($ch, $opts);
+        $ok = curl_exec($ch);
+        $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        $error = curl_error($ch);
+        curl_close($ch);
+        fclose($fh);
+
+        if ($ok === false) {
+            throw new RuntimeException(($error !== '' ? $error : 'Error de conexión cURL') . sprintf(' (cURL %d)', $errno));
+        }
+        return [
+            'http'    => $http,
+            'bytes'   => (int)@filesize($dest),
+            'headers' => $responseHeaders,
+            'error'   => $error !== '' ? $error : null,
+        ];
+    }
+
+    /**
      * Descarga un único CVE desde NVD (API 2.0, parámetro cveId).
      * Pensado para CVEs que solo aparecen en Defender.
      */
@@ -841,7 +1056,28 @@ class CveClient
     }
 
     /**
-     * Descarga el CSV GZ diario de EPSS.
+     * Descarga el CSV GZ diario de EPSS directamente a un fichero (streaming,
+     * sin cargar el cuerpo en memoria). Usado por CveSync::syncEpss().
+     *
+     * @return array{http:int,bytes:int}
+     */
+    public function downloadEpssToFile(string $dest, int $timeout = 120): array
+    {
+        if (!self::isSafeUrl($this->epssUrl)) {
+            throw new RuntimeException('URL de EPSS no válida.');
+        }
+        $res = $this->downloadToFile($this->epssUrl, $dest, ['Accept: */*'], $timeout, true, false);
+        if ((int)$res['http'] !== 200) {
+            throw new RuntimeException('EPSS respondió HTTP ' . (int)$res['http'] . '.');
+        }
+        if ((int)$res['bytes'] <= 0) {
+            throw new RuntimeException('EPSS devolvió un cuerpo vacío.');
+        }
+        return ['http' => (int)$res['http'], 'bytes' => (int)$res['bytes']];
+    }
+
+    /**
+     * Descarga el CSV GZ diario de EPSS (compatibilidad: devuelve el cuerpo).
      */
     public function downloadEpssCsv(): string
     {

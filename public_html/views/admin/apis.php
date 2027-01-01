@@ -285,7 +285,7 @@ $cveScope = (string)($cve['scope'] ?? 'full');
             <p class="text-xs text-ink-soft mt-1">
                 En uso: <?= number_format($cvePageEffective) ?> CVEs/petición · rate limit <?= e($cveRate) ?>
                 <?php if (!empty($cvePage['degraded'])): ?>
-                    <span class="text-warning">(reducido a 1.000 por memory_limit de <?= number_format(max(1, (int)round($cvePageMemory / 1048576))) ?> MB)</span>
+                    <span class="text-warning">(reducido a <?= number_format($cvePageEffective) ?> por memory_limit de <?= number_format(max(1, (int)round($cvePageMemory / 1048576))) ?> MB)</span>
                 <?php endif; ?>
             </p>
         </div>

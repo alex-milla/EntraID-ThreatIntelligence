@@ -4870,13 +4870,13 @@ class Module_Cve extends BaseModule
                     'error' => (string)($dl['error'] ?? 'No se pudo descargar el delta de CVE List V5.'),
                 ];
             }
-            $records = CveListFeed::recordsFromZip((string)($dl['path'] ?? ''));
+            $records = CveListFeed::iterateRecords((string)($dl['path'] ?? ''));
             $res = (new CveSync())->applyCveListRecords($records);
 
             setting_set('cve_list_last_release', (string)($dl['release'] ?? ''));
             setting_set('cve_list_last_run', gmdate('Y-m-d H:i:s'));
 
-            $message = 'CVE.org: ' . count($records) . ' CVEs en el delta ('
+            $message = 'CVE.org: ' . (int)$res['checked'] . ' CVEs en el delta ('
                 . (int)$res['inserted'] . ' nuevos, ' . (int)$res['updated'] . ' actualizados'
                 . ((int)$res['errors'] > 0 ? ', ' . (int)$res['errors'] . ' con error' : '') . ').';
 
@@ -4887,7 +4887,7 @@ class Module_Cve extends BaseModule
                 'skipped'  => (int)$res['skipped'],
                 'errors'   => (int)$res['errors'],
                 'release'  => (string)($dl['release'] ?? ''),
-                'records'  => count($records),
+                'records'  => (int)$res['checked'],
             ]);
 
             return ['ok' => true, 'message' => $message, 'counts' => $res];
