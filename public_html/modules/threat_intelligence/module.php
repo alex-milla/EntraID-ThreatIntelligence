@@ -76,8 +76,12 @@ class Module_ThreatIntelligence extends BaseModule
                     );
                     $recordCount++;
 
-                    // 4. Obtener y guardar IOCs del artículo
-                    $iocCount = $this->syncArticleIocs($client, $tenantId, $article['id']);
+                    // 4. Obtener y guardar IOCs del artículo (con su id local)
+                    $articleDbId = (int)(Database::fetchOne(
+                        "SELECT id FROM ti_articles WHERE tenant_id = ? AND article_id = ?",
+                        [$tenantId, $article['id']]
+                    )['id'] ?? 0);
+                    $iocCount = $this->syncArticleIocs($client, $tenantId, $article['id'], $articleDbId > 0 ? $articleDbId : null);
                     $recordCount += $iocCount;
 
                 } catch (Throwable $e) {
@@ -104,27 +108,40 @@ class Module_ThreatIntelligence extends BaseModule
 
     /**
      * Sincroniza los IOCs de un artículo específico.
+     *
+     * Los IOCs del artículo se guardan en una sola transacción con sentencia
+     * preparada reutilizada (antes era un autocommit por IOC). Si se conoce el
+     * id local del artículo se evita además un SELECT por artículo.
      */
-    private function syncArticleIocs(GraphClient $client, int $tenantId, string $articleId): int
+    private function syncArticleIocs(GraphClient $client, int $tenantId, string $articleId, ?int $articleDbId = null): int
     {
         try {
             $iocs = $client->graphGet("security/threatIntelligence/articles/{$articleId}/indicators");
-            $articleDbId = Database::fetchOne(
-                "SELECT id FROM ti_articles WHERE tenant_id = ? AND article_id = ?",
-                [$tenantId, $articleId]
-            )['id'] ?? null;
+            if ($articleDbId === null) {
+                $articleDbId = Database::fetchOne(
+                    "SELECT id FROM ti_articles WHERE tenant_id = ? AND article_id = ?",
+                    [$tenantId, $articleId]
+                )['id'] ?? null;
+            }
+
+            $rows = is_array($iocs['value'] ?? null) ? $iocs['value'] : [];
+            if ($rows === []) {
+                return 0;
+            }
 
             $count = 0;
-            foreach ($iocs['value'] ?? [] as $ioc) {
-                $artifact = $ioc['artifact'] ?? [];
-                $value    = $this->extractIocValue($artifact);
-                $iocType  = $this->mapIocType($artifact, $value);
-
-                Database::query(
+            $db = Database::getInstance();
+            $run = function (PDO $conn) use ($rows, $tenantId, $articleDbId, &$count): void {
+                $stmt = $conn->prepare(
                     "INSERT OR REPLACE INTO ti_iocs
                      (tenant_id, article_id, ioc_id, ioc_type, ioc_value, source, description, severity, first_seen, last_seen, fetched_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
-                    [
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+                );
+                foreach ($rows as $ioc) {
+                    $artifact = $ioc['artifact'] ?? [];
+                    $value    = $this->extractIocValue($artifact);
+                    $iocType  = $this->mapIocType($artifact, $value);
+                    $stmt->execute([
                         $tenantId,
                         $articleDbId,
                         $ioc['id'],
@@ -135,9 +152,14 @@ class Module_ThreatIntelligence extends BaseModule
                         $ioc['severity'] ?? null,
                         $ioc['firstSeenDateTime'] ?? null,
                         $ioc['lastSeenDateTime'] ?? null,
-                    ]
-                );
-                $count++;
+                    ]);
+                    $count++;
+                }
+            };
+            if ($db->inTransaction()) {
+                $run($db);
+            } else {
+                Database::transaction($run);
             }
             return $count;
 
@@ -677,10 +699,26 @@ class Module_ThreatIntelligence extends BaseModule
         } catch (Throwable $e) {
             return 0;
         }
+
+        // Huella de lo ya guardado: si el JSON del perfil no cambia, no se
+        // reescribe la fila ni se toca SQLite.
+        $known = [];
+        try {
+            foreach (Database::fetchAll('SELECT profile_id, raw_data FROM ti_intel_profiles WHERE tenant_id = ?', [$tenantId]) as $row) {
+                $known[(string)$row['profile_id']] = md5((string)($row['raw_data'] ?? ''));
+            }
+        } catch (Throwable $e) {
+            $known = [];
+        }
+
         $count = 0;
         foreach ($profiles as $p) {
             if (empty($p['id'])) { continue; }
             try {
+                $rawJson = (string)json_encode($p);
+                if (isset($known[(string)$p['id']]) && $known[(string)$p['id']] === md5($rawJson)) {
+                    continue; // sin cambios
+                }
                 $facets = ti_parse_targets(is_array($p['targets'] ?? null) ? $p['targets'] : []);
                 Database::query(
                     "INSERT INTO ti_intel_profiles
@@ -714,7 +752,7 @@ class Module_ThreatIntelligence extends BaseModule
                         json_encode($facets['regions'], JSON_UNESCAPED_UNICODE),
                         json_encode($p['countriesOrRegionsOfOrigin'] ?? []),
                         $p['firstActiveDateTime'] ?? null,
-                        json_encode($p),
+                        $rawJson,
                     ]
                 );
                 $count++;
@@ -1091,29 +1129,35 @@ class Module_ThreatIntelligence extends BaseModule
      * Paso de artículos. Con job usa la cola (un listado por job); sin job
      * (endpoint legacy o modo degradado) mantiene el listado por paso.
      */
-    public function syncStepArticles(GraphClient $client, int $tenantId, int $cursor, int $batch, ?int $jobId = null): array
+    public function syncStepArticles(GraphClient $client, int $tenantId, int $cursor, int $batch, ?int $jobId = null, float $deadline = 0.0): array
     {
         if ($jobId !== null) {
             $state = $this->ensureArticleQueue($client, $tenantId, $jobId);
             if ($state === 'ready') {
-                return $this->consumeArticleQueue($client, $tenantId, $jobId, $batch);
+                return $this->consumeArticleQueue($client, $tenantId, $jobId, $batch, $deadline);
             }
             // 'degraded': no se pudo calcular la cola; se sigue como antes.
         }
 
-        return $this->syncStepArticlesLegacy($client, $tenantId, $cursor, $batch);
+        return $this->syncStepArticlesLegacy($client, $tenantId, $cursor, $batch, $deadline);
     }
 
     /** Camino clásico: lista la colección en cada paso. */
-    private function syncStepArticlesLegacy(GraphClient $client, int $tenantId, int $cursor, int $batch): array
+    private function syncStepArticlesLegacy(GraphClient $client, int $tenantId, int $cursor, int $batch, float $deadline = 0.0): array
     {
         $recent = $this->fetchRecentArticles($client);
         $total = count($recent);
         $end = min($cursor + $batch, $total);
         $added = 0;
         $skipped = 0;
+        $k = $cursor;
 
-        for ($k = $cursor; $k < $end; $k++) {
+        for (; $k < $end; $k++) {
+            // Al menos un artículo por llamada; si el tramo se agota, se corta
+            // sin perder el cursor para el siguiente worker.
+            if ($deadline > 0 && $k > $cursor && microtime(true) >= $deadline) {
+                break;
+            }
             $aid = (string)($recent[$k]['id'] ?? '');
             if ($aid === '') { continue; }
             $lastUpd = (string)($recent[$k]['lastUpdatedDateTime'] ?? '');
@@ -1151,12 +1195,16 @@ class Module_ThreatIntelligence extends BaseModule
                         !empty($full['isFeatured']) ? 1 : 0,
                     ]
                 );
-                $this->syncArticleIocs($client, $tenantId, $aid);
+                $articleDbId = (int)(Database::fetchOne(
+                    "SELECT id FROM ti_articles WHERE tenant_id = ? AND article_id = ?",
+                    [$tenantId, $aid]
+                )['id'] ?? 0);
+                $this->syncArticleIocs($client, $tenantId, $aid, $articleDbId > 0 ? $articleDbId : null);
                 $added++;
             } catch (Throwable $e) { /* skip */ }
         }
 
-        return ['success' => true, 'phase' => 'articles', 'processed' => $end, 'total' => $total, 'cursor' => $end, 'done' => $end >= $total, 'added' => $added, 'skipped' => $skipped];
+        return ['success' => true, 'phase' => 'articles', 'processed' => $k, 'total' => $total, 'cursor' => $k, 'done' => $k >= $total, 'added' => $added, 'skipped' => $skipped];
     }
 
     // ============================================================
@@ -1393,7 +1441,7 @@ class Module_ThreatIntelligence extends BaseModule
     /**
      * Procesa el siguiente lote de la cola del job (sin volver a listar).
      */
-    private function consumeArticleQueue(GraphClient $client, int $tenantId, int $jobId, int $batch): array
+    private function consumeArticleQueue(GraphClient $client, int $tenantId, int $jobId, int $batch, float $deadline = 0.0): array
     {
         $batch = max(1, min(50, $batch));
 
@@ -1422,7 +1470,11 @@ class Module_ThreatIntelligence extends BaseModule
 
         $added = 0;
         $errors = 0;
+        $processedInBatch = 0;
         foreach ($rows as $row) {
+            if ($deadline > 0 && $processedInBatch > 0 && microtime(true) >= $deadline) {
+                break;
+            }
             $queueId = (int)$row['id'];
             $aid = (string)$row['article_id'];
             try {
@@ -1452,7 +1504,11 @@ class Module_ThreatIntelligence extends BaseModule
                         !empty($full['isFeatured']) ? 1 : 0,
                     ]
                 );
-                $this->syncArticleIocs($client, $tenantId, $aid);
+                $articleDbId = (int)(Database::fetchOne(
+                    "SELECT id FROM ti_articles WHERE tenant_id = ? AND article_id = ?",
+                    [$tenantId, $aid]
+                )['id'] ?? 0);
+                $this->syncArticleIocs($client, $tenantId, $aid, $articleDbId > 0 ? $articleDbId : null);
                 Database::query(
                     "UPDATE ti_sync_queue SET status = 'done', updated_at = datetime('now') WHERE id = ?",
                     [$queueId]
@@ -1465,9 +1521,10 @@ class Module_ThreatIntelligence extends BaseModule
                     [substr($e->getMessage(), 0, 400), $queueId]
                 );
             }
+            $processedInBatch++;
         }
 
-        $left = max(0, $pendingTotal - count($rows));
+        $left = max(0, $pendingTotal - $processedInBatch);
         $processed = $total - $left;
 
         return [
@@ -1542,7 +1599,7 @@ class Module_ThreatIntelligence extends BaseModule
     }
 
     /** Paso de indicadores por perfil: procesa [cursor, cursor+batch) omitiendo los recientes (<24 h). */
-    public function syncStepProfileIndicators(GraphClient $client, int $tenantId, int $cursor, int $batch, int $perProfile = 1000): array
+    public function syncStepProfileIndicators(GraphClient $client, int $tenantId, int $cursor, int $batch, int $perProfile = 1000, float $deadline = 0.0): array
     {
         $profiles = Database::fetchAll("SELECT id, profile_id, indicators_synced_at FROM ti_intel_profiles WHERE tenant_id = ? ORDER BY id", [$tenantId]);
         $total = count($profiles);
@@ -1550,7 +1607,11 @@ class Module_ThreatIntelligence extends BaseModule
         $added = 0;
         $skipped = 0;
 
-        for ($k = $cursor; $k < $end; $k++) {
+        $k = $cursor;
+        for (; $k < $end; $k++) {
+            if ($deadline > 0 && $k > $cursor && microtime(true) >= $deadline) {
+                break;
+            }
             $p = $profiles[$k];
             $synced = (string)($p['indicators_synced_at'] ?? '');
             if ($synced !== '' && ($ts = strtotime($synced)) !== false && (time() - $ts) < 86400) {
@@ -1558,22 +1619,35 @@ class Module_ThreatIntelligence extends BaseModule
                 continue;
             }
 
+            $path = "security/threatIntelligence/intelProfiles/{$p['profile_id']}/indicators";
+            $cap = max(1, $perProfile);
             try {
-                $iocs = $client->graphGetAll("security/threatIntelligence/intelProfiles/{$p['profile_id']}/indicators");
-            } catch (Throwable $e) { $skipped++; continue; }
+                $iocs = $client->graphGetAll($path, [
+                    '$select' => 'id,artifact,source,description,severity,firstSeenDateTime,lastSeenDateTime',
+                    '$top'    => min(1000, $cap),
+                ], 100, $cap);
+            } catch (Throwable $e) {
+                try {
+                    // Algunos tenants no aceptan $select/$top en este recurso.
+                    $iocs = $client->graphGetAll($path, [], 100, $cap);
+                } catch (Throwable $e2) { $skipped++; continue; }
+            }
 
             $n = 0;
-            foreach ($iocs as $ioc) {
-                if ($n >= $perProfile) { break; }
-                $artifact = $ioc['artifact'] ?? [];
-                $value = $this->extractIocValue($artifact);
-                $iocType = $this->mapIocType($artifact, $value);
-                try {
-                    Database::query(
-                        "INSERT OR REPLACE INTO ti_iocs
-                         (tenant_id, profile_id, article_id, ioc_id, ioc_type, ioc_value, source, description, severity, first_seen, last_seen, fetched_at)
-                         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
-                        [
+            $db = Database::getInstance();
+            $run = function (PDO $conn) use ($iocs, $perProfile, $tenantId, $p, &$n): void {
+                $stmt = $conn->prepare(
+                    "INSERT OR REPLACE INTO ti_iocs
+                     (tenant_id, profile_id, article_id, ioc_id, ioc_type, ioc_value, source, description, severity, first_seen, last_seen, fetched_at)
+                     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+                );
+                foreach ($iocs as $ioc) {
+                    if ($n >= $perProfile) { break; }
+                    $artifact = $ioc['artifact'] ?? [];
+                    $value = $this->extractIocValue($artifact);
+                    $iocType = $this->mapIocType($artifact, $value);
+                    try {
+                        $stmt->execute([
                             $tenantId,
                             (int)$p['id'],
                             $ioc['id'] ?? md5($iocType . '|' . $value),
@@ -1584,20 +1658,26 @@ class Module_ThreatIntelligence extends BaseModule
                             $ioc['severity'] ?? null,
                             $ioc['firstSeenDateTime'] ?? null,
                             $ioc['lastSeenDateTime'] ?? null,
-                        ]
-                    );
-                    $n++;
-                } catch (Throwable $e) { /* skip */ }
+                        ]);
+                        $n++;
+                    } catch (Throwable $e) { /* skip */ }
+                }
+            };
+            if ($db->inTransaction()) {
+                $run($db);
+            } else {
+                Database::transaction($run);
             }
             Database::query("UPDATE ti_intel_profiles SET indicators_synced_at = datetime('now') WHERE id = ?", [(int)$p['id']]);
             $added++;
         }
 
-        if ($end >= $total) {
+        $done = $k >= $total;
+        if ($done) {
             setting_set('ti_last_sync_' . $tenantId, gmdate('c'));
         }
 
-        return ['success' => true, 'phase' => 'profile_indicators', 'processed' => $end, 'total' => $total, 'cursor' => $end, 'done' => $end >= $total, 'added' => $added, 'skipped' => $skipped];
+        return ['success' => true, 'phase' => 'profile_indicators', 'processed' => $k, 'total' => $total, 'cursor' => $k, 'done' => $done, 'added' => $added, 'skipped' => $skipped];
     }
 
     /**
@@ -1605,7 +1685,7 @@ class Module_ThreatIntelligence extends BaseModule
      * los indicadores con actividad en los últimos TI_INDICATORS_FULL_DAYS días,
      * hasta un máximo total de TI_INDICATORS_FULL_LIMIT. Por pasos (con progreso).
      */
-    public function syncIndicatorsFull(GraphClient $client, int $tenantId, int $cursor = 0, int $batch = 8): array
+    public function syncIndicatorsFull(GraphClient $client, int $tenantId, int $cursor = 0, int $batch = 8, float $deadline = 0.0): array
     {
         $limit  = max(1, (int)TI_INDICATORS_FULL_LIMIT);
         $days   = max(1, (int)TI_INDICATORS_FULL_DAYS);
@@ -1621,31 +1701,47 @@ class Module_ThreatIntelligence extends BaseModule
         $added = 0;
         $skipped = 0;
         $limitReached = false;
+        $k = $cursor;
 
-        for ($k = $cursor; $k < $end; $k++) {
+        for (; $k < $end; $k++) {
+            if ($deadline > 0 && $k > $cursor && microtime(true) >= $deadline) {
+                break;
+            }
             if ($stored + $added >= $limit) { $limitReached = true; break; }
             $p = $profiles[$k];
+            $path = "security/threatIntelligence/intelProfiles/{$p['profile_id']}/indicators";
+            $remaining = max(1, $limit - ($stored + $added));
             try {
-                $iocs = $client->graphGetAll("security/threatIntelligence/intelProfiles/{$p['profile_id']}/indicators");
-            } catch (Throwable $e) { $skipped++; continue; }
-
-            foreach ($iocs as $ioc) {
-                if ($stored + $added >= $limit) { $limitReached = true; break; }
-                // Solo indicadores con actividad en la ventana (si tienen fecha).
-                $date = $ioc['lastSeenDateTime'] ?? $ioc['firstSeenDateTime'] ?? null;
-                if ($date !== null) {
-                    $ts = strtotime((string)$date);
-                    if ($ts !== false && $ts < $cutoff) { $skipped++; continue; }
-                }
-                $artifact = $ioc['artifact'] ?? [];
-                $value = $this->extractIocValue($artifact);
-                $iocType = $this->mapIocType($artifact, $value);
+                $iocs = $client->graphGetAll($path, [
+                    '$select' => 'id,artifact,source,description,severity,firstSeenDateTime,lastSeenDateTime',
+                    '$top'    => min(1000, $remaining),
+                ], 100, $remaining);
+            } catch (Throwable $e) {
                 try {
-                    Database::query(
-                        "INSERT OR REPLACE INTO ti_iocs
-                         (tenant_id, profile_id, article_id, ioc_id, ioc_type, ioc_value, source, description, severity, first_seen, last_seen, fetched_at)
-                         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
-                        [
+                    $iocs = $client->graphGetAll($path, [], 100, $remaining);
+                } catch (Throwable $e2) { $skipped++; continue; }
+            }
+
+            $db = Database::getInstance();
+            $run = function (PDO $conn) use ($iocs, $tenantId, $p, $cutoff, $limit, $stored, &$added, &$skipped, &$limitReached): void {
+                $stmt = $conn->prepare(
+                    "INSERT OR REPLACE INTO ti_iocs
+                     (tenant_id, profile_id, article_id, ioc_id, ioc_type, ioc_value, source, description, severity, first_seen, last_seen, fetched_at)
+                     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+                );
+                foreach ($iocs as $ioc) {
+                    if ($stored + $added >= $limit) { $limitReached = true; break; }
+                    // Solo indicadores con actividad en la ventana (si tienen fecha).
+                    $date = $ioc['lastSeenDateTime'] ?? $ioc['firstSeenDateTime'] ?? null;
+                    if ($date !== null) {
+                        $ts = strtotime((string)$date);
+                        if ($ts !== false && $ts < $cutoff) { $skipped++; continue; }
+                    }
+                    $artifact = $ioc['artifact'] ?? [];
+                    $value = $this->extractIocValue($artifact);
+                    $iocType = $this->mapIocType($artifact, $value);
+                    try {
+                        $stmt->execute([
                             $tenantId,
                             (int)$p['id'],
                             $ioc['id'] ?? md5($iocType . '|' . $value),
@@ -1656,24 +1752,30 @@ class Module_ThreatIntelligence extends BaseModule
                             $ioc['severity'] ?? null,
                             $ioc['firstSeenDateTime'] ?? null,
                             $ioc['lastSeenDateTime'] ?? null,
-                        ]
-                    );
-                    $added++;
-                } catch (Throwable $e) { /* skip */ }
+                        ]);
+                        $added++;
+                    } catch (Throwable $e) { /* skip */ }
+                }
+            };
+            if ($db->inTransaction()) {
+                $run($db);
+            } else {
+                Database::transaction($run);
             }
         }
 
-        if ($end >= $total) {
+        $done = ($k >= $total) || $limitReached;
+        if ($done) {
             setting_set('ti_last_sync_' . $tenantId, gmdate('c'));
         }
 
         return [
             'success'      => true,
             'phase'        => 'indicators_full',
-            'processed'    => $end,
+            'processed'    => $k,
             'total'        => $total,
-            'cursor'       => $end,
-            'done'         => ($end >= $total) || $limitReached,
+            'cursor'       => $k,
+            'done'         => $done,
             'added'        => $added,
             'skipped'      => $skipped,
             'stored'       => $stored + $added,
@@ -1906,7 +2008,7 @@ class Module_ThreatIntelligence extends BaseModule
 
             while (microtime(true) < $deadline) {
                 if ($this->jobStatusValue($jobId) !== 'running') { return $this->jobState($jobId); }
-                $r = $this->syncIndicatorsFull($client, $tenantId, $cursor, 6);
+                $r = $this->syncIndicatorsFull($client, $tenantId, $cursor, 12, $deadline);
                 $cursor = (int)($r['cursor'] ?? $cursor);
                 $total  = (int)($r['total'] ?? $total);
                 $totAdded   += (int)($r['added'] ?? 0);
@@ -1934,7 +2036,7 @@ class Module_ThreatIntelligence extends BaseModule
         while (microtime(true) < $deadline) {
             if ($this->jobStatusValue($jobId) !== 'running') { return $this->jobState($jobId); }
             if ($phase === 'articles') {
-                $r = $this->syncStepArticles($client, $tenantId, $cursor, 6, $jobId);
+                $r = $this->syncStepArticles($client, $tenantId, $cursor, 12, $jobId, $deadline);
                 $total = (int)($r['total'] ?? 0); $processed = (int)($r['processed'] ?? 0);
                 $totAdded += (int)($r['added'] ?? 0); $totSkipped += (int)($r['skipped'] ?? 0);
                 if (!empty($r['done'])) { $phase = 'profiles'; $cursor = 0; $total = 0; $processed = 0; }
@@ -1944,7 +2046,7 @@ class Module_ThreatIntelligence extends BaseModule
                 $totAdded += (int)($r['added'] ?? 0);
                 $phase = 'profile_indicators'; $cursor = 0; $total = 0; $processed = 0;
             } else {
-                $r = $this->syncStepProfileIndicators($client, $tenantId, $cursor, 6);
+                $r = $this->syncStepProfileIndicators($client, $tenantId, $cursor, 12, 1000, $deadline);
                 $total = (int)($r['total'] ?? 0); $processed = (int)($r['processed'] ?? 0);
                 $totAdded += (int)($r['added'] ?? 0); $totSkipped += (int)($r['skipped'] ?? 0);
                 if (!empty($r['done'])) { $done = true; }

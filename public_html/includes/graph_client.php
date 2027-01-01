@@ -167,6 +167,7 @@ class GraphClient
     private function httpRequest(string $url, string $method = 'GET', ?string $body = null, array $headers = [], int $retries = 3): array
     {
         $ch = curl_init($url);
+        $responseHeaders = [];
 
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
@@ -178,6 +179,14 @@ class GraphClient
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_USERAGENT      => 'EntraID-TI-Platform/1.0',
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $header) use (&$responseHeaders): int {
+                $length = strlen($header);
+                $parts = explode(':', $header, 2);
+                if (count($parts) === 2) {
+                    $responseHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+                }
+                return $length;
+            },
         ]);
 
         if ($body !== null) {
@@ -193,16 +202,18 @@ class GraphClient
             throw new RuntimeException("Error cURL: $error");
         }
 
-        // Manejar throttling (429)
+        // Manejar throttling (429) respetando Retry-After de Graph (segundos),
+        // acotado para no bloquear un tramo entero del worker.
         if ($httpCode === 429 && $retries > 1) {
-            // No tenemos acceso a los headers aquí, esperar tiempo prudencial
-            sleep(10);
+            $wait = self::retryDelaySeconds($responseHeaders['retry-after'] ?? null, 10);
+            sleep($wait);
             return $this->httpRequest($url, $method, $body, $headers, $retries - 1);
         }
 
-        // Manejar errores 5xx con reintento
+        // Manejar errores 5xx con reintento y backoff corto.
         if ($httpCode >= 500 && $retries > 1) {
-            sleep(5);
+            $wait = self::retryDelaySeconds($responseHeaders['retry-after'] ?? null, 5);
+            sleep($wait);
             return $this->httpRequest($url, $method, $body, $headers, $retries - 1);
         }
 
@@ -217,15 +228,38 @@ class GraphClient
         return $decoded ?? ['raw' => $responseBody];
     }
 
+    /**
+     * Espera antes de reintentar: usa Retry-After si viene (segundos o fecha
+     * HTTP), con tope de 30 s; si falta o no es válido, el valor por defecto.
+     */
+    public static function retryDelaySeconds(?string $header, int $default = 5, int $max = 30): int
+    {
+        $wait = $default;
+        if ($header !== null && trim($header) !== '') {
+            $raw = trim($header);
+            if (is_numeric($raw)) {
+                $wait = (int)ceil((float)$raw);
+            } else {
+                $ts = strtotime($raw);
+                if ($ts !== false) {
+                    $wait = $ts - time();
+                }
+            }
+        }
+        return max(0, min(max(1, $max), $wait));
+    }
+
     // ============================================================
     // Paginación automática
     // ============================================================
 
     /**
      * Obtiene todas las páginas de una colección de Graph.
-     * Sigue @odata.nextLink automáticamente.
+     * Sigue @odata.nextLink automáticamente. Si $limit > 0 se detiene al
+     * alcanzar ese número de elementos (evita descargar páginas que luego se
+     * descartan) y la acumulación es lineal (sin array_merge en bucle).
      */
-    public function graphGetAll(string $path, array $queryParams = [], int $maxPages = 100): array
+    public function graphGetAll(string $path, array $queryParams = [], int $maxPages = 100, int $limit = 0): array
     {
         $allValues = [];
         $url = GRAPH_BASE_URL . ltrim($path, '/');
@@ -233,11 +267,19 @@ class GraphClient
             $url .= '?' . http_build_query($queryParams);
         }
 
+        $limit = max(0, $limit);
         $pageCount = 0;
         while ($url && $pageCount < $maxPages) {
             $response = $this->graphRequest($url);
             $values = $response['value'] ?? [];
-            $allValues = array_merge($allValues, $values);
+            if (is_array($values)) {
+                foreach ($values as $v) {
+                    $allValues[] = $v;
+                    if ($limit > 0 && count($allValues) >= $limit) {
+                        return $allValues;
+                    }
+                }
+            }
 
             // Graph devuelve nextLink absoluto
             $url = $response['@odata.nextLink'] ?? null;
